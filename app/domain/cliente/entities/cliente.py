@@ -10,3 +10,6 @@ class Cliente:
     email: str
     telefone: str
     id: int | None = None
+    # cliente inativo continua no cadastro (histórico de OS preservado), mas não consegue
+    # mais se autenticar por CPF - a Function de autenticação checa este campo.
+    ativo: bool = True

@@ -8,3 +8,4 @@ class ClienteOutput:
     documento: str
     email: str
     telefone: str
+    ativo: bool

@@ -1,4 +1,5 @@
 from app.application.cliente.dtos import ClienteOutput
+from app.application.cliente.mappers import cliente_to_output
 from app.application.cliente.ports import ClienteRepositoryProtocol
 
 
@@ -10,12 +11,6 @@ class ListarClientesUseCase:
         clientes = await self._cliente_repository.listar(limit=limit, offset=offset)
 
         return [
-            ClienteOutput(
-                id=cliente.id,
-                nome=cliente.nome,
-                documento=cliente.documento.valor,
-                email=cliente.email,
-                telefone=cliente.telefone,
-            )
+            cliente_to_output(cliente)
             for cliente in clientes
         ]

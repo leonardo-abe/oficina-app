@@ -11,6 +11,8 @@ from app.application.ordem_servico.dtos.relatorio_tempo_medio_execucao_output im
 from app.application.ordem_servico.dtos.status_ordem_servico_output import (
     StatusOrdemServicoOutput,
 )
+from app.application.ordem_servico.dtos.tempo_medio_status_output import TempoMedioStatusOutput
+from app.application.ordem_servico.dtos.transicao_status_output import TransicaoStatusOutput
 
 __all__ = [
     "CriarOrdemServicoInput",
@@ -22,4 +24,6 @@ __all__ = [
     "OrdemServicoOutput",
     "RelatorioTempoMedioExecucaoOutput",
     "StatusOrdemServicoOutput",
+    "TempoMedioStatusOutput",
+    "TransicaoStatusOutput",
 ]

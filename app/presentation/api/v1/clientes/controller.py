@@ -62,6 +62,7 @@ class ClienteController:
                 documento=dados.documento,
                 email=dados.email,
                 telefone=dados.telefone,
+                ativo=dados.ativo,
             ),
         )
         return ClienteSchema(**vars(resultado))

@@ -1,13 +1,18 @@
 name: CI/CD
 
+# Fluxo de branches (main e develop protegidas - só recebem código via Pull Request):
+#   PR para develop/main -> lint + testes (CI)
+#   push em develop      -> CI + build da imagem + deploy automático em HOMOLOGAÇÃO
+#   push em main         -> CI + build da imagem + deploy automático em PRODUÇÃO
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  AWS_REGION: us-east-1
 
 jobs:
   lint:
@@ -22,6 +27,10 @@ jobs:
       # sync implícito se detectar qualquer divergência com o lockfile, o que não faz
       # sentido logo depois de um "uv sync --frozen" explícito.
       - run: .venv/bin/ruff check app tests
+      - name: Validar manifestos Kubernetes (render dos overlays)
+        run: |
+          kubectl kustomize k8s/overlays/homolog > /dev/null
+          kubectl kustomize k8s/overlays/prod > /dev/null
 
   test:
     runs-on: ubuntu-latest
@@ -58,6 +67,9 @@ jobs:
       SEED_MECANICO_EMAIL: mecanico@oficina.com.br
       SEED_MECANICO_SENHA: mecanico123
       NOTIFICACAO_BACKEND: log
+      LOG_LEVEL: INFO
+      LOG_FORMAT: texto
+      METRICAS_BACKEND: log
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -69,7 +81,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: [lint, test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     permissions:
       contents: read
       packages: write
@@ -81,34 +93,43 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # só a tag do commit (SHA, imutável) - sem "latest": cada ambiente aponta para
+      # uma versão rastreável, e a mesma imagem testada em homolog é a promovida a prod.
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
-          tags: |
-            ${{ env.IMAGE }}:latest
-            ${{ env.IMAGE }}:${{ github.sha }}
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Continuous DEPLOYMENT de verdade: autentica na AWS (AWS Academy Learner Lab),
-  # exercita o Terraform de "/infra" (idempotente - só confirma que a infra já existe,
-  # depois da primeira execução) e atualiza o cluster EKS PERSISTENTE compartilhado por
-  # toda a equipe/avaliação - não é um cluster descartável por job, nem depende de
-  # nenhuma máquina/runner específico. Isso só é possível porque o alvo agora é uma API
-  # alcançável pela internet (Service "LoadBalancer" - ver k8s/service.yaml), diferente
-  # de uma versão anterior deste projeto que usava um cluster "kind" só acessível
-  # localmente (e por isso precisava de um runner self-hosted para ter CD de verdade).
+  # Deploy contínuo no cluster EKS (AWS Academy) provisionado pelo repositório
+  # oficina-infra-k8s, com banco RDS provisionado pelo oficina-infra-db. Os endereços
+  # vêm do SSM Parameter Store (contrato entre os repositórios - ver README.md,
+  # seção "Integração com os outros repositórios"), nada fixo aqui.
   #
-  # Pré-requisito: os secrets AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
-  # AWS_SESSION_TOKEN do repositório devem estar com as credenciais ATUAIS da sessão do
-  # AWS Academy (ela expira em poucas horas - ver infra/README.md). Sem isso, este job
-  # falha na autenticação - esperado, é o trade-off de usar um laboratório temporário em
-  # vez de uma conta AWS permanente.
+  # Pré-requisito: secrets AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
+  # AWS_SESSION_TOKEN com as credenciais ATUAIS da sessão do AWS Academy (expiram em
+  # poucas horas) e, por GitHub Environment (homolog / production), JWT_SECRET_KEY e as
+  # senhas de seed.
+  #
+  # A variável de repositório DEPLOY_HABILITADO=true liga este job - fica desligada
+  # enquanto a infraestrutura (cluster/RDS) não está de pé, ex.: entre sessões do
+  # AWS Academy, para um push não terminar em deploy vermelho por falta de cluster.
   deploy:
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && vars.DEPLOY_HABILITADO == 'true'
+    environment:
+      name: ${{ github.ref_name == 'main' && 'production' || 'homolog' }}
+      url: ${{ steps.publicar.outputs.url }}
+    # nunca dois deploys simultâneos no mesmo ambiente (o segundo espera o primeiro).
+    concurrency:
+      group: deploy-${{ github.ref_name }}
+      cancel-in-progress: false
+    env:
+      AMBIENTE: ${{ github.ref_name == 'main' && 'prod' || 'homolog' }}
+      NAMESPACE: ${{ github.ref_name == 'main' && 'oficina-prod' || 'oficina-homolog' }}
     steps:
       - name: Checkout do repositório
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -119,99 +140,134 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: us-east-1
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Instalar Terraform
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
-        with:
-          terraform_version: "1.16.6"
-
-      - name: "Terraform: provisionar/confirmar infraestrutura (cluster EKS + Postgres)"
-        working-directory: infra
-        env:
-          TF_VAR_postgres_password: ${{ secrets.POSTGRES_PASSWORD }}
-          # formato HCL de lista - "[\"a\",\"b\"]" via env var TF_VAR funciona direto.
-          TF_VAR_subnet_ids: ${{ secrets.AWS_SUBNET_IDS }}
-          # secret via "env:" do step, não interpolado direto no "run:" (ver comentário
-          # no step "Criar/atualizar secret da aplicação" sobre por que isso importa).
-          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+      - name: Ler endereços da infraestrutura (SSM Parameter Store)
+        id: infra
         run: |
-          terraform init -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=us-east-1"
-          # idempotente: na primeira execução cria cluster+node group+Postgres; nas
-          # seguintes, só confirma que nada mudou (rápido) - é por isso que precisa do
-          # state remoto acima (sem ele, cada execução "esqueceria" que a infra já existe).
-          terraform apply -auto-approve
+          ler() { aws ssm get-parameter --name "$1" --with-decryption --query Parameter.Value --output text; }
+          PREFIXO="/oficina/${AMBIENTE}"
+
+          CLUSTER="$(ler /oficina/eks/cluster_name)"
+          DB_HOST="$(ler "$PREFIXO/db/host")"
+          DB_PORT="$(ler "$PREFIXO/db/port")"
+          DB_NAME="$(ler "$PREFIXO/db/name")"
+          DB_USER="$(ler "$PREFIXO/db/username")"
+          DB_PASSWORD="$(ler "$PREFIXO/db/password")"
+          echo "::add-mask::$DB_PASSWORD"
+
+          # o tópico SNS é criado pelo oficina-lambda-auth, que sobe depois da API; até
+          # ele existir, a notificação ao cliente fica só em log (sem quebrar o deploy).
+          if SNS_ARN="$(ler "$PREFIXO/sns/topic_arn" 2>/dev/null)"; then
+            echo "notificacao_backend=sns" >> "$GITHUB_OUTPUT"
+            echo "sns_topic_arn=$SNS_ARN" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Tópico SNS ainda não existe em $PREFIXO/sns/topic_arn - notificações ficam em log."
+            echo "notificacao_backend=log" >> "$GITHUB_OUTPUT"
+            echo "sns_topic_arn=" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "cluster=$CLUSTER" >> "$GITHUB_OUTPUT"
+          echo "::add-mask::postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
+          echo "database_url=postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Configurar kubectl para o cluster EKS
-        run: aws eks update-kubeconfig --name oficina --region us-east-1
-
-      - name: Aplicar Namespace e ConfigMap
-        run: |
-          kubectl apply -f k8s/namespace.yaml
-          kubectl apply -f k8s/configmap.yaml
-
-      - name: Criar/atualizar Secret da aplicação
         env:
-          # secrets via "env:" do step, nunca interpolados direto num bloco "run:" - isso
-          # evita que o valor passe por expansão de shell (Sonar: "Avoid expanding
-          # secrets in a run block"), que poderia vazar o segredo em logs de debug.
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          CLUSTER: ${{ steps.infra.outputs.cluster }}
+        run: aws eks update-kubeconfig --name "$CLUSTER" --region "$AWS_REGION"
+
+      - name: Criar namespace, Secret e ConfigMap de runtime do ambiente
+        env:
+          # secrets via "env:" do step, nunca interpolados direto num bloco "run:" - evita
+          # que o valor passe por expansão de shell e vaze em log de debug.
+          DATABASE_URL: ${{ steps.infra.outputs.database_url }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
           SEED_ADMIN_SENHA: ${{ secrets.SEED_ADMIN_SENHA }}
           SEED_ATENDENTE_SENHA: ${{ secrets.SEED_ATENDENTE_SENHA }}
           SEED_MECANICO_SENHA: ${{ secrets.SEED_MECANICO_SENHA }}
+          NOTIFICACAO_BACKEND: ${{ steps.infra.outputs.notificacao_backend }}
+          SNS_TOPIC_ARN: ${{ steps.infra.outputs.sns_topic_arn }}
         run: |
-          DB_URL="postgresql+asyncpg://oficina:${POSTGRES_PASSWORD}@postgres.oficina.svc.cluster.local:5432/oficina"
-          kubectl create secret generic oficina-secrets -n oficina \
-            --from-literal=DATABASE_URL="$DB_URL" \
+          kubectl apply -f "k8s/overlays/${AMBIENTE}/namespace.yaml"
+
+          kubectl create secret generic oficina-secrets -n "$NAMESPACE" \
+            --from-literal=DATABASE_URL="$DATABASE_URL" \
             --from-literal=JWT_SECRET_KEY="$JWT_SECRET_KEY" \
             --from-literal=SEED_ADMIN_SENHA="$SEED_ADMIN_SENHA" \
             --from-literal=SEED_ATENDENTE_SENHA="$SEED_ATENDENTE_SENHA" \
             --from-literal=SEED_MECANICO_SENHA="$SEED_MECANICO_SENHA" \
             --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Rodar migration (Job alembic upgrade head)
+          RUNTIME=(--from-literal=NOTIFICACAO_BACKEND="$NOTIFICACAO_BACKEND"
+                   --from-literal=DD_VERSION="${GITHUB_SHA::7}")
+          if [ -n "$SNS_TOPIC_ARN" ]; then
+            RUNTIME+=(--from-literal=SNS_TOPIC_ARN="$SNS_TOPIC_ARN")
+          fi
+          kubectl create configmap oficina-runtime -n "$NAMESPACE" "${RUNTIME[@]}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Rodar migration (Job alembic upgrade head + seed)
         run: |
-          # o Job de migration é imutável depois de criado - sem apagar o anterior, o
-          # "kubectl apply" falharia tentando mudar um campo que o Kubernetes não deixa
-          # alterar num Job já existente.
-          kubectl delete job oficina-migrate -n oficina --ignore-not-found
-          sed "s|:local|:${{ github.sha }}|" k8s/migrate-job.yaml | kubectl apply -f -
-          kubectl wait --for=condition=complete job/oficina-migrate -n oficina --timeout=120s
+          # o Job é imutável depois de criado - apaga o anterior antes de recriar.
+          kubectl delete job oficina-migrate -n "$NAMESPACE" --ignore-not-found
+          # o ConfigMap oficina-config (base + overlay) precisa existir antes do Job;
+          # aplica só ele agora - o resto do overlay sobe depois da migration.
+          kubectl kustomize "k8s/overlays/${AMBIENTE}" \
+            | yq 'select(.kind == "ConfigMap")' - \
+            | kubectl apply -f -
+          sed "s|:local|:${GITHUB_SHA}|" k8s/jobs/migrate-job.yaml | kubectl apply -n "$NAMESPACE" -f -
+          if ! kubectl wait --for=condition=complete job/oficina-migrate -n "$NAMESPACE" --timeout=180s; then
+            kubectl logs job/oficina-migrate -n "$NAMESPACE" --tail=50 || true
+            exit 1
+          fi
 
       - name: Atualizar Deployment, Service e HPA da API
         run: |
-          sed "s|:local|:${{ github.sha }}|" k8s/deployment.yaml | kubectl apply -f -
-          kubectl apply -f k8s/service.yaml
-          kubectl apply -f k8s/hpa.yaml
-          kubectl rollout status deployment/oficina-api -n oficina --timeout=180s
+          cd "k8s/overlays/${AMBIENTE}"
+          kustomize edit set image "oficina-api=${IMAGE}:${GITHUB_SHA}"
+          kubectl apply -k .
+          kubectl rollout status deployment/oficina-api -n "$NAMESPACE" --timeout=300s
 
       - name: Smoke test (/health)
         run: |
-          kubectl port-forward svc/oficina-api 8000:8000 -n oficina &
+          kubectl port-forward svc/oficina-api 8000:80 -n "$NAMESPACE" &
           PF_PID=$!
           sleep 5
-          curl -sf http://localhost:8000/health
+          curl -sf localhost:8000/health
           kill $PF_PID
 
-      - name: Obter URL pública da API (Load Balancer)
+      - name: Publicar endereço do Load Balancer (SSM) e resumo
+        id: publicar
         run: |
           echo "Aguardando o Load Balancer ficar pronto (pode levar alguns minutos)..."
-          URL=""
-          for i in $(seq 1 30); do
-            URL="$(kubectl get svc oficina-api -n oficina -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
-            if [ -n "$URL" ]; then
-              break
-            fi
+          HOST=""
+          for _ in $(seq 1 30); do
+            HOST="$(kubectl get svc oficina-api -n "$NAMESPACE" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
+            [ -n "$HOST" ] && break
             sleep 10
           done
 
+          if [ -z "$HOST" ]; then
+            echo "::warning::Load Balancer sem endereço após 5 minutos - rode 'kubectl get svc oficina-api -n $NAMESPACE' mais tarde."
+            exit 0
+          fi
+
+          # NLB interno - destino do VPC Link do API Gateway (o Terraform do
+          # oficina-lambda-auth acha o listener a partir deste hostname).
+          aws ssm put-parameter --name "/oficina/${AMBIENTE}/api/nlb_hostname" \
+            --value "$HOST" --type String --overwrite > /dev/null
+
+          # URL pública do ambiente = API Gateway (se o oficina-lambda-auth já subiu).
+          if GATEWAY="$(aws ssm get-parameter --name "/oficina/${AMBIENTE}/api/gateway_url" \
+                --query Parameter.Value --output text 2>/dev/null)"; then
+            echo "url=${GATEWAY}/docs" >> "$GITHUB_OUTPUT"
+          else
+            GATEWAY="(API Gateway ainda não provisionado - rode o deploy do oficina-lambda-auth)"
+          fi
+
           {
-            echo "## 🌐 API publicada"
-            if [ -n "$URL" ]; then
-              echo "- Swagger: http://$URL:8000/docs"
-              echo "- Health: http://$URL:8000/health"
-            else
-              echo "⚠️ O Load Balancer ainda não tinha um endereço público depois de 5 minutos - rode \`kubectl get svc oficina-api -n oficina\` manualmente em alguns minutos."
-            fi
+            echo "## 🚀 Deploy em ${AMBIENTE}"
+            echo "- Imagem: \`${IMAGE}:${GITHUB_SHA}\`"
+            echo "- API (via API Gateway): ${GATEWAY}"
+            echo "- NLB interno (só acessível pela VPC): \`${HOST}\`"
           } >> "$GITHUB_STEP_SUMMARY"

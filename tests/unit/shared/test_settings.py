@@ -15,6 +15,9 @@ _CAMPOS_VALIDOS = {
     "seed_mecanico_email": "mecanico@oficina.com.br",
     "seed_mecanico_senha": "uma-senha-forte-qualquer",
     "notificacao_backend": "log",
+    "log_level": "INFO",
+    "log_format": "json",
+    "metricas_backend": "log",
 }
 
 _CAMPOS_SMTP = {
@@ -62,6 +65,30 @@ def test_settings_com_backend_smtp_e_todos_os_campos_smtp_funciona():
 
     assert config.notificacao_backend == "smtp"
     assert config.smtp_host == "smtp.gmail.com"
+
+
+def test_settings_com_backend_sns_sem_topic_arn_levanta_erro():
+    with pytest.raises(ValueError, match="sns_topic_arn"):
+        Settings(_env_file=None, **{**_CAMPOS_VALIDOS, "notificacao_backend": "sns"})
+
+
+def test_settings_com_backend_sns_e_topic_arn_funciona():
+    arn = "arn:aws:sns:us-east-1:123456789012:oficina-notificacoes"
+    config = Settings(
+        _env_file=None,
+        **{**_CAMPOS_VALIDOS, "notificacao_backend": "sns", "sns_topic_arn": arn},
+    )
+
+    assert config.sns_topic_arn == arn
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor_invalido"),
+    [("metricas_backend", "prometheus"), ("log_format", "xml")],
+)
+def test_settings_com_opcao_de_observabilidade_invalida_levanta_erro(campo, valor_invalido):
+    with pytest.raises(ValueError, match=campo):
+        Settings(_env_file=None, **{**_CAMPOS_VALIDOS, campo: valor_invalido})
 
 
 def test_settings_com_backend_log_nao_exige_campos_smtp():

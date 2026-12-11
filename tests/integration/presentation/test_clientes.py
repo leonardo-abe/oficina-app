@@ -131,6 +131,23 @@ async def test_atualizar_cliente(client):
     assert resposta.json()["nome"] == "Maria Souza"
 
 
+async def test_cliente_nasce_ativo_e_pode_ser_inativado(client):
+    criado = (
+        await client.post("/api/v1/clientes/", json=_DADOS, headers=auth_headers(Perfil.ADMIN))
+    ).json()
+
+    inativado = await client.put(
+        f"/api/v1/clientes/{criado['id']}",
+        json={**_DADOS, "ativo": False},
+        headers=auth_headers(Perfil.ADMIN),
+    )
+    busca = await client.get(f"/api/v1/clientes/{criado['id']}", headers=auth_headers(Perfil.ADMIN))
+
+    assert criado["ativo"] is True
+    assert inativado.json()["ativo"] is False
+    assert busca.json()["ativo"] is False
+
+
 async def test_remover_cliente(client):
     criado = (
         await client.post("/api/v1/clientes/", json=_DADOS, headers=auth_headers(Perfil.ADMIN))

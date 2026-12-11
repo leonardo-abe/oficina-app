@@ -7,3 +7,4 @@ class AtualizarClienteInput:
     documento: str
     email: str
     telefone: str
+    ativo: bool = True

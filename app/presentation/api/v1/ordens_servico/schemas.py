@@ -59,6 +59,14 @@ class OrdemServicoSchema(BaseModel):
     itens_peca: list[ItemPecaSchema]
 
 
+class TransicaoStatusSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status_anterior: str | None
+    status_novo: str
+    ocorrida_em: datetime
+
+
 class OrdemServicoStatusSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -67,6 +75,7 @@ class OrdemServicoStatusSchema(BaseModel):
     recebida_em: datetime
     execucao_iniciada_em: datetime | None
     finalizada_em: datetime | None
+    historico: list[TransicaoStatusSchema]
 
 
 class RelatorioTempoMedioExecucaoSchema(BaseModel):
@@ -74,3 +83,11 @@ class RelatorioTempoMedioExecucaoSchema(BaseModel):
 
     quantidade_ordens_finalizadas: int
     tempo_medio_execucao_horas: float | None
+
+
+class TempoMedioStatusSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status: str
+    quantidade_passagens: int
+    tempo_medio_horas: float

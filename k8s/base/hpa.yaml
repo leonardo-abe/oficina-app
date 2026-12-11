@@ -1,10 +1,9 @@
-# Requer o metrics-server instalado no cluster (não vem por padrão no kind - ver
-# k8s/README.md) para o campo "cpu.averageUtilization" ter de onde ler as métricas.
+# Requer o metrics-server no cluster (instalado pelo oficina-infra-k8s) para ler o uso
+# de CPU dos pods. Limites de réplicas por ambiente ficam nos overlays.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
   name: oficina-api
-  namespace: oficina
 spec:
   scaleTargetRef:
     apiVersion: apps/v1

@@ -10,7 +10,9 @@ from app.domain.ordem_servico.exceptions import (
 from app.domain.ordem_servico.value_objects import StatusOS
 from tests.unit.application.fakes import (
     FakeClienteRepository,
+    FakeMetricasOrdemServico,
     FakeNotificadorOrcamento,
+    FakeNotificadorQueFalha,
     FakeOrdemServicoRepository,
 )
 
@@ -28,6 +30,7 @@ async def test_gerar_orcamento_muda_status_e_notifica_cliente():
         ordem_servico_repository=ordem_repo,
         cliente_repository=cliente_repo,
         notificador=notificador,
+        metricas=FakeMetricasOrdemServico(),
     )
 
     resultado = await use_case.executar(ordem.id)
@@ -41,6 +44,7 @@ async def test_gerar_orcamento_ordem_inexistente_levanta_erro():
         ordem_servico_repository=FakeOrdemServicoRepository(),
         cliente_repository=FakeClienteRepository(),
         notificador=FakeNotificadorOrcamento(),
+        metricas=FakeMetricasOrdemServico(),
     )
 
     with pytest.raises(OrdemServicoNaoEncontradaError):
@@ -55,6 +59,7 @@ async def test_gerar_orcamento_cliente_inexistente_levanta_erro():
         ordem_servico_repository=ordem_repo,
         cliente_repository=FakeClienteRepository(),
         notificador=FakeNotificadorOrcamento(),
+        metricas=FakeMetricasOrdemServico(),
     )
 
     with pytest.raises(ClienteNaoEncontradoError):
@@ -71,6 +76,7 @@ async def test_gerar_orcamento_transicao_invalida_levanta_erro_e_nao_notifica():
         ordem_servico_repository=ordem_repo,
         cliente_repository=cliente_repo,
         notificador=notificador,
+        metricas=FakeMetricasOrdemServico(),
     )
 
     # ordem ainda em RECEBIDA - só EM_DIAGNOSTICO -> AGUARDANDO_APROVACAO é válido
@@ -78,3 +84,26 @@ async def test_gerar_orcamento_transicao_invalida_levanta_erro_e_nao_notifica():
         await use_case.executar(ordem.id)
 
     assert notificador.notificacoes_enviadas == []
+
+
+async def test_gerar_orcamento_com_falha_na_notificacao_mantem_status_e_registra_falha():
+    ordem_repo = FakeOrdemServicoRepository()
+    cliente_repo = FakeClienteRepository()
+    metricas = FakeMetricasOrdemServico()
+    cliente = await criar_cliente_padrao(cliente_repo)
+    ordem = await ordem_repo.criar(OrdemServico(cliente_id=cliente.id, veiculo_id=1))
+    ordem.mudar_status(StatusOS.EM_DIAGNOSTICO)
+    use_case = GerarOrcamentoUseCase(
+        ordem_servico_repository=ordem_repo,
+        cliente_repository=cliente_repo,
+        notificador=FakeNotificadorQueFalha(),
+        metricas=metricas,
+    )
+
+    resultado = await use_case.executar(ordem.id)
+
+    assert resultado.status == StatusOS.AGUARDANDO_APROVACAO.value
+    assert metricas.falhas_integracao == [("notificacao", "orcamento_gerado")]
+    assert [(a, n) for a, n, _ in metricas.transicoes] == [
+        (StatusOS.EM_DIAGNOSTICO.value, StatusOS.AGUARDANDO_APROVACAO.value)
+    ]

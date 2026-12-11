@@ -1,0 +1,28 @@
+# Base comum aos dois ambientes (homolog e prod). Os overlays em k8s/overlays/<ambiente>
+# definem o namespace, o tamanho (réplicas/HPA) e as variáveis do ambiente. Nenhum
+# manifesto da base fixa namespace - quem decide é o overlay.
+#
+# O Job de migration fica fora daqui (k8s/jobs/migrate-job.yaml) de propósito: ele
+# precisa terminar ANTES do Deployment subir a versão nova, e um "kubectl apply -k"
+# aplicaria tudo junto, sem ordem.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - hpa.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: oficina-api
+      app.kubernetes.io/part-of: oficina
+    includeSelectors: false
+
+# a tag real (SHA do commit) é definida pelo CI/CD com "kustomize edit set image" no
+# overlay do ambiente - "local" é só o placeholder do template.
+images:
+  - name: oficina-api
+    newName: ghcr.io/leonardo-abe/oficina-app
+    newTag: local

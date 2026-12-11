@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: oficina-api
-  namespace: oficina
 spec:
   replicas: 2
   selector:
@@ -12,40 +11,57 @@ spec:
     metadata:
       labels:
         app: oficina-api
+        # unified service tagging do Datadog: liga métricas de container, logs e traces
+        # deste pod ao serviço "oficina-api" (o env vem do overlay).
+        tags.datadoghq.com/service: oficina-api
+      annotations:
+        # diz ao Datadog Agent como interpretar o stdout deste container (logs JSON).
+        ad.datadoghq.com/api.logs: '[{"source": "python", "service": "oficina-api"}]'
     spec:
       # a API não fala com a API do Kubernetes - não precisa do token de service
       # account que o Kubernetes automonta por padrão.
       automountServiceAccountToken: false
       containers:
         - name: api
-          # ":local" é só o placeholder do template - nunca é o que roda de fato. O
-          # CI/CD substitui pela tag do commit (SHA) antes de aplicar (ver
-          # .github/workflows/ci-cd.yml); "latest" de propósito evitado aqui porque é
-          # uma tag flutuante (sem rastreabilidade de qual versão está rodando).
-          image: ghcr.io/leonardo-abe/fiap_tech_challenge_oficina:local
-          # IfNotPresent (não o default "Always" que a tag "latest" implicaria) - como o
-          # CI sempre aplica com a tag do commit (SHA, imutável), não há necessidade de
-          # checar o registry de novo se o node já tem essa tag em cache.
+          image: oficina-api
+          # IfNotPresent: a tag é sempre o SHA do commit (imutável), então não há por que
+          # consultar o registry de novo se o node já tem a imagem em cache.
           imagePullPolicy: IfNotPresent
           # sobrescreve o CMD do Dockerfile (que roda "alembic upgrade head" antes de
           # subir) - a migration já rodou no Job oficina-migrate; rodá-la de novo aqui,
           # em paralelo em cada réplica/scale-up do HPA, seria uma corrida.
-          command: ["uv", "run", "fastapi", "run", "app/main.py", "--host", "0.0.0.0", "--port", "8000"]
+          # ddtrace-run instrumenta FastAPI/SQLAlchemy/asyncpg/boto3 automaticamente (APM).
+          command:
+            - ddtrace-run
+            - uvicorn
+            - app.main:app
+            - --host=0.0.0.0
+            - --port=8000
+            - --no-access-log
           ports:
             - containerPort: 8000
+          env:
+            # o Datadog Agent roda como DaemonSet expondo DogStatsD (8125/udp) e APM
+            # (8126/tcp) na porta do host - o pod fala com o Agent do próprio node.
+            - name: DD_AGENT_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
           envFrom:
             - configMapRef:
                 name: oficina-config
+            - configMapRef:
+                name: oficina-runtime
             - secretRef:
                 name: oficina-secrets
           resources:
             requests:
               cpu: "100m"
-              memory: "128Mi"
+              memory: "192Mi"
               ephemeral-storage: "256Mi"
             limits:
               cpu: "500m"
-              memory: "256Mi"
+              memory: "384Mi"
               ephemeral-storage: "512Mi"
           readinessProbe:
             httpGet:
@@ -57,5 +73,5 @@ spec:
             httpGet:
               path: /health
               port: 8000
-            initialDelaySeconds: 10
+            initialDelaySeconds: 15
             periodSeconds: 10

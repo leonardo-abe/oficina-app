@@ -4,6 +4,28 @@
 **Ferramentas:** [bandit](https://bandit.readthedocs.io/) 1.9.4 (SAST) · [pip-audit](https://pypi.org/project/pip-audit/) 2.10.1 (SCA) · [SonarQube](https://www.sonarsource.com/products/sonarqube/) Community Edition (SAST/hotspots, self-hosted)
 **Ambiente:** Python 3.12.8
 
+## Atualização da Fase 3 (2026-12-11)
+
+Reexecução depois das mudanças da Fase 3 (autenticação de cliente por JWT, SNS,
+Datadog/ddtrace, histórico de status):
+
+- **bandit**: 4.619 linhas analisadas em `app/` e `scripts/`, **0 achados** em qualquer
+  severidade.
+- **pip-audit**: a primeira execução apontou CVEs em dependências diretas e transitivas
+  — `pyjwt` 2.13.0, `urllib3` 2.7.0 (via `boto3`), `filelock` 3.32.2 e `msgpack` 1.2.1
+  (via `pip-audit`, só dev), `certifi` 2026.7.22 e `dnspython` 2.8.0. Todas foram
+  corrigidas atualizando para as versões indicadas pelo próprio advisory (`pyjwt`
+  2.15.1, `urllib3` 2.8.0, `filelock` 4.5.1, `msgpack` 1.2.4, `certifi` 2026.11.20,
+  `dnspython` 2.9.2); a execução seguinte terminou com **No known vulnerabilities
+  found**, e os 350 testes seguiram passando.
+- Mudanças de segurança no código desta fase: token com claim `perfil` desconhecido
+  passou a ser rejeitado com 401 (antes escapava como erro 500); tokens exigem `exp`,
+  `sub` e `perfil`; token de cliente não vale em rota de funcionário (e vice-versa); OS de
+  outro cliente responde 404 (não 403), para não revelar que o id existe; o
+  `X-Request-ID` recebido só é aceito se for alfanumérico e curto (evita log injection).
+
+As seções abaixo são o registro original da Fase 2.
+
 ## Como reproduzir
 
 ```bash
