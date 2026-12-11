@@ -32,7 +32,6 @@ cada um com sua própria pipeline de CI/CD, e este (`oficina-app`) é o ponto de
 - [Documentação da API](#documentação-da-api)
 - [Testes e qualidade](#testes-e-qualidade)
 - [Documentação de arquitetura](#documentação-de-arquitetura)
-- [Evolução da Fase 2 para a Fase 3](#evolução-da-fase-2-para-a-fase-3)
 - [Colaboradores](#colaboradores)
 
 ## Propósito
@@ -517,22 +516,6 @@ analisa cada Pull Request.
 | [docs/linguagem-ubiqua.md](docs/linguagem-ubiqua.md) | Vocabulário do domínio |
 | [docs/relatorio-vulnerabilidades.md](docs/relatorio-vulnerabilidades.md) | Análise de segurança |
 | [k8s/README.md](k8s/README.md) | Manifestos Kubernetes e deploy |
-
-## Evolução da Fase 2 para a Fase 3
-
-| Fase 2 | Fase 3 |
-|---|---|
-| Um repositório com app e Terraform | 4 repositórios, cada um com CI/CD próprio |
-| Postgres em container dentro do cluster | PostgreSQL gerenciado (RDS), um por ambiente |
-| Um ambiente (`main`) | Homologação (`develop`) e produção (`main`) |
-| Cliente provava posse da OS com `?documento=` em rota pública | Cliente autentica por CPF na Function serverless e usa JWT |
-| Load Balancer público | NLB interno, acessível só pelo API Gateway (VPC Link), com Lambda authorizer |
-| Notificação por SMTP direto da API | Evento no SNS, entregue por Function serverless |
-| Logs em texto, sem métricas | Datadog: APM, logs JSON correlacionados, métricas de negócio, dashboards e alertas |
-| Só os timestamps de execução da OS | Histórico de todas as transições (tempo por etapa) |
-
-O repositório da Fase 2 continua disponível em
-[fiap_tech_challenge_oficina](https://github.com/leonardo-abe/fiap_tech_challenge_oficina).
 
 ## Colaboradores
 
