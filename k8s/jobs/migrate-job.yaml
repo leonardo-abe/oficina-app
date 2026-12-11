@@ -1,0 +1,43 @@
+# Roda "alembic upgrade head" e o seed de usuários de teste (scripts/seed_usuarios.py)
+# uma única vez, ANTES do Deployment subir a versão nova. Fica fora do Kustomize de
+# propósito (ver k8s/base/kustomization.yaml) - o CI/CD aplica este Job no namespace do
+# ambiente, espera ele completar e só então aplica o overlay.
+# Com o HPA escalando a API para várias réplicas, rodar a migration no start de cada
+# pod viraria uma corrida (vários "alembic upgrade head" concorrentes). O seed é
+# idempotente - rodar de novo em deploys seguintes não duplica usuário.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: oficina-migrate
+spec:
+  backoffLimit: 2
+  # remove o Job (e o pod) 10 min depois de terminar - o próximo deploy recria.
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          # o CI/CD troca o placeholder ":local" pela tag do commit.
+          image: ghcr.io/leonardo-abe/oficina-app:local
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "alembic upgrade head && python -m scripts.seed_usuarios"]
+          envFrom:
+            - configMapRef:
+                name: oficina-config
+            - configMapRef:
+                name: oficina-runtime
+            - secretRef:
+                name: oficina-secrets
+          env:
+            # o Job não precisa de métricas nem traces.
+            - name: METRICAS_BACKEND
+              value: "log"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "384Mi"

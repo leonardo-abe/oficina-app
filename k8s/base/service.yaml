@@ -1,0 +1,18 @@
+# "LoadBalancer": no EKS provisiona um Load Balancer da AWS com DNS público. É o destino
+# do API Gateway (oficina-lambda-auth), que é a porta de entrada oficial da API - o CI/CD
+# grava o endereço deste Load Balancer no SSM (/oficina/<ambiente>/api/lb_url) para o
+# Terraform do gateway saber para onde rotear.
+# Atenção ao destruir a infra: o Load Balancer é criado pelo Kubernetes, por fora do
+# Terraform - apague o Service antes do "terraform destroy" do cluster (ver
+# oficina-infra-k8s/README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: oficina-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: oficina-api
+  ports:
+    - port: 80
+      targetPort: 8000

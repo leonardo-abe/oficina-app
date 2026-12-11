@@ -1,107 +1,142 @@
-# Oficina Mecânica API
-
-## Descrição
+# Oficina Mecânica API (`oficina-app`)
 
 Backend do **Sistema Integrado de Atendimento e Execução de Serviços** de uma oficina
-mecânica de médio porte — Tech Challenge (Pós-Tech Software Architecture, FIAP).
-Substitui o controle manual/planilhas por uma API que cobre atendimento, diagnóstico,
-execução de serviços e entrega de veículos.
+mecânica — Tech Challenge da Pós-Tech Software Architecture (FIAP), **Fase 3**.
 
-**Fase 2** evolui a aplicação da Fase 1 para suportar o crescimento da oficina (novas
-unidades, picos de OS) com qualidade, resiliência e escalabilidade: a API ganhou alguns
-ajustes (ver [Funcionalidades principais](#funcionalidades-principais)) e a infraestrutura
-passou a ser containerizada, orquestrada em Kubernetes com autoscaling (HPA), provisionada
-como código (Terraform) e entregue por uma pipeline de CI/CD — ver
-[Infraestrutura e deploy (Fase 2)](#infraestrutura-e-deploy-fase-2).
+Este repositório é a **aplicação principal executando em Kubernetes**, um dos 4
+repositórios do projeto:
 
-## Visão geral
+| Repositório | Responsabilidade |
+|---|---|
+| **oficina-app** (este) | API FastAPI, imagem Docker, manifestos Kubernetes e deploy da aplicação |
+| [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth) | Functions serverless (autenticação por CPF, authorizer, notificação) e API Gateway |
+| [oficina-infra-k8s](https://github.com/leonardo-abe/oficina-infra-k8s) | Cluster EKS, metrics-server, Datadog Agent, dashboards e monitores (Terraform) |
+| [oficina-infra-db](https://github.com/leonardo-abe/oficina-infra-db) | Bancos PostgreSQL gerenciados (RDS) de homologação e produção (Terraform) |
+
+## Propósito
 
 A oficina não tinha como priorizar atendimentos, controlar estoque de peças ou dar ao
-cliente visibilidade do andamento do serviço. Esta API resolve isso com:
+cliente visibilidade do andamento do serviço. A API resolve isso com:
 
-- Cadastro de clientes (validado por CPF/CNPJ), veículos (placa validada) e catálogo de
-  serviços/peças, com controle de estoque.
-- Criação de Ordem de Serviço (OS) com orçamento calculado automaticamente a partir dos
-  serviços e peças incluídos — nunca digitado manualmente.
-- Acompanhamento da OS por uma máquina de estados no próprio domínio (`RECEBIDA` →
-  `EM_DIAGNOSTICO` → `AGUARDANDO_APROVACAO` → `EM_EXECUCAO` → `FINALIZADA` → `ENTREGUE`,
-  além de `REPROVADA`/`CANCELADA`), com notificação por e-mail ao cliente quando o
-  orçamento fica pronto para aprovação.
-- Consulta pública de status da OS pelo cliente (sem autenticação, validada por
-  CPF/CNPJ) e relatório de tempo médio de execução dos serviços.
-- Autenticação JWT com RBAC (`ADMIN`/`ATENDENTE`/`MECANICO`) para as rotas
-  administrativas.
+- Cadastro de clientes (CPF/CNPJ validado, com status ativo/inativo), veículos (placa
+  validada) e catálogo de serviços/peças com controle de estoque.
+- Ordem de Serviço (OS) com orçamento calculado automaticamente e máquina de estados no
+  domínio (`RECEBIDA` → `EM_DIAGNOSTICO` → `AGUARDANDO_APROVACAO` → `EM_EXECUCAO` →
+  `FINALIZADA` → `ENTREGUE`, além de `REPROVADA`/`CANCELADA`), com **histórico de cada
+  transição** e relatório de tempo médio por etapa.
+- **Área do cliente**: o cliente se autentica pelo CPF (Function serverless) e, com o
+  token recebido, consulta as próprias OS e aprova/reprova orçamentos.
+- **Área administrativa**: login de funcionário com JWT e RBAC
+  (`ADMIN`/`ATENDENTE`/`MECANICO`).
+- Notificação do cliente a cada mudança de status via **SNS + Function serverless**.
+- Observabilidade completa no **Datadog**: APM (latência e traces), logs JSON
+  correlacionados e métricas de negócio das OS.
 
-## Documentação
+O que mudou em relação à Fase 2 está em [Evolução da Fase 2 para a Fase 3](#evolução-da-fase-2-para-a-fase-3).
 
-- [docs/arquitetura.md](docs/arquitetura.md) — camadas (Clean Architecture), regra de
-  dependência, Domain-Driven Design aplicado (entidades, Value Objects, aggregate,
-  máquina de estados da OS) e portas/adapters.
-- [docs/linguagem-ubiqua.md](docs/linguagem-ubiqua.md) — glossário dos termos de negócio
-  e onde cada um vive no código.
-- [docs/banco-de-dados.md](docs/banco-de-dados.md) — justificativa da escolha do
-  PostgreSQL.
-- [docs/relatorio-vulnerabilidades.md](docs/relatorio-vulnerabilidades.md) — scan de
-  vulnerabilidades (SAST/SCA) e cobertura por categoria do OWASP Top 10.
+## Arquitetura deste repositório
+
+```mermaid
+flowchart LR
+    Cliente(["Cliente / Funcionário"]) -->|HTTPS| APIGW["API Gateway\n(oficina-lambda-auth)"]
+    APIGW -->|"POST /auth (CPF)"| LambdaAuth["λ auth-cpf"]
+    APIGW -->|"demais rotas\n(token validado pelo λ authorizer)"| LB
+
+    subgraph EKS["Cluster EKS (oficina-infra-k8s)"]
+        LB["Service LoadBalancer"] --> Pods
+        subgraph NS["namespace oficina-prod / oficina-homolog"]
+            Job["Job oficina-migrate\n(alembic + seed)"]
+            Pods["Deployment oficina-api\nFastAPI + ddtrace\nHPA 2-10 (prod)"]
+        end
+        DDAgent["Datadog Agent\n(DaemonSet)"]
+    end
+
+    Pods -->|SQLAlchemy async| RDS[("RDS PostgreSQL\n(oficina-infra-db)")]
+    Job --> RDS
+    Pods -->|"eventos de status"| SNS["SNS oficina-notificacoes"]
+    SNS --> LambdaNotif["λ notificacao"]
+    Pods -->|"traces :8126\nmétricas :8125\nlogs stdout"| DDAgent
+    DDAgent --> Datadog[("Datadog")]
+    LambdaAuth --> RDS
+```
+
+### Camadas (Clean Architecture)
+
+```
+app/
+├── domain/          # entidades, value objects, máquina de estados da OS (sem dependências)
+├── application/     # casos de uso + portas (repositórios, notificador, métricas)
+├── infrastructure/  # SQLAlchemy, JWT, SNS/SMTP/log, Datadog/DogStatsD, logging JSON
+└── presentation/    # FastAPI: routers, controllers, schemas, middleware de correlação
+```
+
+Detalhes em [docs/arquitetura.md](docs/arquitetura.md) e
+[docs/linguagem-ubiqua.md](docs/linguagem-ubiqua.md); escolha e modelagem do banco em
+[docs/banco-de-dados.md](docs/banco-de-dados.md).
 
 ## Tecnologias
 
-- **Linguagem/runtime**: Python 3.12
-- **Framework web**: FastAPI + Uvicorn
-- **Banco de dados**: PostgreSQL 16, via SQLAlchemy 2.0 assíncrono (`asyncpg`) — ver
-  [justificativa da escolha](docs/banco-de-dados.md)
-- **Migrações**: Alembic
-- **Autenticação**: JWT (`PyJWT`) + `bcrypt` para hash de senha
-- **Validação**: Pydantic v2 / `pydantic-settings`, `validate-docbr` (CPF/CNPJ)
-- **Rate limiting**: `slowapi`
+- **Linguagem/runtime**: Python 3.12, FastAPI + Uvicorn
+- **Banco**: PostgreSQL 16 (AWS RDS) via SQLAlchemy 2.0 assíncrono (`asyncpg`), migrações
+  com Alembic
+- **Autenticação**: JWT (`PyJWT`) — token de funcionário emitido por esta API
+  (e-mail/senha, `bcrypt`), token de cliente emitido pela Function de CPF
+- **Mensageria**: AWS SNS (`boto3`)
+- **Observabilidade**: Datadog — `ddtrace` (APM), DogStatsD (`datadog`), logs JSON
+- **Containers e orquestração**: Docker, Kubernetes (EKS) com Kustomize e HPA
+- **CI/CD**: GitHub Actions, imagens no GitHub Container Registry (GHCR)
+- **Testes e qualidade**: pytest (+asyncio, +cov), ruff, bandit, pip-audit, SonarQube
 - **Gerenciador de pacotes**: [uv](https://docs.astral.sh/uv/)
-- **Containers**: Docker + Docker Compose
-- **Orquestração**: Kubernetes (manifestos em [`k8s/`](k8s/)), com `HorizontalPodAutoscaler`
-- **Infraestrutura como código**: Terraform ([`infra/`](infra/)) — cluster Kubernetes
-  (AWS EKS, via AWS Academy Learner Lab) + Postgres
-- **CI/CD**: GitHub Actions ([`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml))
-- **Testes**: pytest, `pytest-asyncio`, `pytest-cov`
-- **Qualidade/segurança**: ruff (lint), bandit (SAST), pip-audit (SCA), SonarQube
 
 ## Funcionalidades principais
 
 | Módulo | O que faz |
 |---|---|
-| Clientes | CRUD, identificação por CPF/CNPJ (Value Object validado na criação), busca direta por documento (`GET /clientes/documento/{documento}`), listagem paginada |
-| Veículos | CRUD, placa validada, vinculado a um cliente, busca direta por placa (`GET /veiculos/placa/{placa}`), listagem paginada e filtrável por `cliente_id` |
-| Serviços | CRUD do catálogo, listagem paginada e filtrável por nome (busca parcial, case-insensitive) |
-| Peças | CRUD com controle de estoque (baixa/reposição atômica), listagem paginada e filtrável por nome (busca parcial, case-insensitive) |
-| Ordens de Serviço | Criação com orçamento automático, máquina de estados completa, notificação por e-mail ao cliente a cada mudança de status, aprovação/recusa de orçamento pelo próprio cliente (sem login, autenticado por CPF/CNPJ), consulta pública de status, listagem priorizando as OS mais urgentes (Em Execução > Aguardando Aprovação > Diagnóstico > Recebida, excluindo Finalizadas/Entregues), relatório de tempo médio de execução |
-| Usuários/Auth | Login JWT, RBAC por perfil (`ADMIN`/`ATENDENTE`/`MECANICO`) |
+| Clientes | CRUD, CPF/CNPJ validado, status `ativo` (cliente inativo não consegue autenticar), busca por documento, listagem paginada |
+| Veículos | CRUD, placa validada, busca por placa, listagem paginada e filtrável por cliente |
+| Serviços / Peças | CRUD do catálogo, estoque com baixa/reposição atômica, filtro por nome |
+| Ordens de Serviço | Criação com orçamento automático, máquina de estados, histórico de transições, notificação a cada mudança de status, listagem priorizada por urgência, relatórios de tempo médio de execução e **por status** |
+| Área do cliente | `GET /ordens-servico/minhas`, `GET /ordens-servico/{id}/status` (com linha do tempo), aprovar/reprovar orçamento — todas com o token de cliente |
+| Usuários/Auth | Login JWT de funcionário, RBAC por perfil |
 
-Todas as listagens (`GET /.../`) aceitam `limit` (padrão 50, máx. 200) e `offset` (padrão 0)
-para paginação.
+### Autenticação
 
-## Requisitos
+| Quem | Como obtém o token | Onde o token vale |
+|---|---|---|
+| Cliente | `POST /auth` no API Gateway com o CPF → Function serverless valida o CPF, confere se o cliente existe e está ativo, devolve JWT (`perfil=CLIENTE`) | Rotas da área do cliente |
+| Funcionário | `POST /api/v1/auth/login` com e-mail/senha | Rotas administrativas, conforme o perfil |
 
-Para rodar via Docker (recomendado):
+Os dois tokens usam o mesmo segredo (`JWT_SECRET_KEY`) e são validados duas vezes: no
+API Gateway (Lambda authorizer) e na própria API (que confere também o perfil e se a OS
+pertence ao cliente do token). Token de cliente não vale em rota de funcionário e
+vice-versa.
 
-- [Docker](https://docs.docker.com/get-docker/) + Docker Compose
+## Observabilidade
 
-Para rodar localmente sem Docker:
+| O que | Como |
+|---|---|
+| Latência das APIs | APM do Datadog (`ddtrace-run`): latência por rota (p50/p95/p99), erros, traces até o banco e o SNS |
+| CPU/memória do Kubernetes | Datadog Agent (DaemonSet) + metrics-server |
+| Healthcheck e uptime | `/health` (verifica o banco) nas probes do Kubernetes e em Synthetic test do Datadog |
+| Logs estruturados | Uma linha JSON por evento com `request_id` (o `requestId` do API Gateway, propagado em `X-Request-ID`) e `dd.trace_id`/`dd.span_id` — log ↔ trace no Datadog |
+| Métricas de negócio | `oficina.os.criadas`, `oficina.os.transicoes`, `oficina.os.tempo_no_status` (por status), `oficina.os.falhas`, `oficina.integracao.falhas` |
+| Alertas | Monitores (Terraform, oficina-infra-k8s) para falha no processamento de OS, falha de integração, latência e health |
 
-- Python 3.12+
-- [uv](https://docs.astral.sh/uv/)
-- Um Postgres acessível (pode ser só o banco via `docker compose up -d db`)
+Os dashboards (volume diário de OS, tempo médio por status, erros nas integrações) e os
+monitores são declarados como código no [oficina-infra-k8s](https://github.com/leonardo-abe/oficina-infra-k8s).
 
-## Dados iniciais para uso
+## Executar localmente
 
-Copie o `.env.example` para `.env` (ver [Configuração do `.env`](#configuração-do-env)
-abaixo), depois:
-
-**Via Docker Compose:**
+Requisitos: [Docker](https://docs.docker.com/get-docker/) + Docker Compose (ou Python
+3.12 + [uv](https://docs.astral.sh/uv/) + um Postgres acessível).
 
 ```bash
+cp .env.example .env
 docker compose up --build
-docker compose exec api uv run python -m scripts.seed_usuarios
+docker compose exec api python -m scripts.seed_usuarios
 ```
 
-**Local, sem Docker:**
+Sem Docker:
 
 ```bash
 uv sync
@@ -110,188 +145,124 @@ uv run python -m scripts.seed_usuarios
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-(`uv run fastapi dev app/main.py` também funciona, mas o `fastapi-cli` quebra em
-consoles Windows sem UTF-8 ativo por causa de um emoji na saída — `uvicorn` direto evita
-esse problema.)
+Localmente não há Datadog Agent: `METRICAS_BACKEND=log` (no `.env.example`) faz as
+métricas irem para o log, e `DD_TRACE_ENABLED=false` (no `docker-compose.yml`) evita que o
+`ddtrace-run` tente enviar traces. Rodando sem Docker, o `uvicorn` sobe sem `ddtrace-run`
+e não há tracing.
 
-O `seed_usuarios` cria um usuário de teste por perfil (é idempotente — rodar de novo não
-duplica ninguém). Use qualquer um deles em `POST /api/v1/auth/login` para obter o token
-JWT — o perfil define o que a conta pode fazer (ver RBAC em
-[docs/arquitetura.md](docs/arquitetura.md)):
+O `seed_usuarios` cria um usuário por perfil (idempotente). Use-os em
+`POST /api/v1/auth/login`:
 
-| Perfil | E-mail (`.env.example`) | Senha (`.env.example`) | Variáveis |
-|---|---|---|---|
-| `ADMIN` | `admin@oficina.com.br` | `admin123` | `SEED_ADMIN_EMAIL`/`SEED_ADMIN_SENHA` |
-| `ATENDENTE` | `atendente@oficina.com.br` | `atendente123` | `SEED_ATENDENTE_EMAIL`/`SEED_ATENDENTE_SENHA` |
-| `MECANICO` | `mecanico@oficina.com.br` | `mecanico123` | `SEED_MECANICO_EMAIL`/`SEED_MECANICO_SENHA` |
+| Perfil | E-mail (`.env.example`) | Senha (`.env.example`) |
+|---|---|---|
+| `ADMIN` | `admin@oficina.com.br` | `admin123` |
+| `ATENDENTE` | `atendente@oficina.com.br` | `atendente123` |
+| `MECANICO` | `mecanico@oficina.com.br` | `mecanico123` |
 
-## Configuração do `.env`
-
-Todas as variáveis do `.env.example` são obrigatórias — a aplicação não sobe se alguma
-faltar (ver `app/shared/settings.py`), inclusive em ambiente local:
+Para testar localmente as rotas do cliente sem a Lambda, gere um token de cliente com o
+mesmo segredo do `.env`:
 
 ```bash
-cp .env.example .env
+uv run python -c "import jwt,datetime as d;from app.shared.settings import settings as s;print(jwt.encode({'sub':'1','perfil':'CLIENTE','exp':d.datetime.now(d.UTC)+d.timedelta(hours=1)},s.jwt_secret_key,'HS256'))"
 ```
 
-Pontos de atenção:
+### Configuração do `.env`
 
-- `DATABASE_URL` / `POSTGRES_*`: credenciais do Postgres principal (dev).
-- `TEST_POSTGRES_*`: só para o Postgres efêmero dos testes de integração
-  (`docker-compose.test.yml`), nunca guarda dado real.
-- `JWT_SECRET_KEY`: assina os tokens — troque por uma chave própria fora de avaliação
-  local (`python -c "import secrets; print(secrets.token_urlsafe(32))"`).
-- `NOTIFICACAO_BACKEND`: `log` (padrão, só registra em log) ou `smtp` (envia e-mail de
-  verdade — exige preencher todas as variáveis `SMTP_*`).
+Todas as variáveis do `.env.example` são obrigatórias — a aplicação não sobe se alguma
+faltar (ver `app/shared/settings.py`). Destaques:
+
+- `JWT_SECRET_KEY`: assina/valida os tokens — **o mesmo valor** precisa estar na Function
+  de autenticação (oficina-lambda-auth).
+- `NOTIFICACAO_BACKEND`: `log` (só registra), `smtp` (e-mail direto, exige `SMTP_*`) ou
+  `sns` (publica no tópico consumido pela Function de notificação, exige `SNS_TOPIC_ARN`).
+- `LOG_FORMAT` (`json`/`texto`), `LOG_LEVEL`, `METRICAS_BACKEND` (`datadog`/`log`).
 
 ## Documentação da API
 
-Com a aplicação rodando:
-
-- **Swagger UI**: http://localhost:8000/docs
-- **ReDoc**: http://localhost:8000/redoc
+- **Swagger UI**: `/docs` em qualquer ambiente (local: http://localhost:8000/docs).
+- **Collection (Postman)**: [`docs/openapi.json`](docs/openapi.json) — gerado do código
+  (`app.openapi()`). No Postman: **File → Import** → selecione o arquivo e ajuste a
+  variável `baseUrl` para a URL do API Gateway do ambiente (impressa no resumo do job
+  `deploy` do [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions))
+  ou `http://localhost:8000`.
 
 ## Testes
 
 ```bash
-uv run pytest                    # unitários (domain + application) - não precisam de banco
+uv run pytest tests/unit                          # unitários (sem banco)
+docker compose -f docker-compose.test.yml up -d   # Postgres efêmero na porta 5433
+uv run pytest                                     # unitários + integração
+uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Os testes de integração (`tests/integration/`) sobem contra um Postgres efêmero, separado do
-banco de desenvolvimento (porta 5433). Suba o container antes de rodá-los:
+Rodada mais recente: **350 testes**, cobertura total de **98%** (domínio e aplicação em
+100%). O CI exige no mínimo 90%.
 
-```bash
-docker compose -f docker-compose.test.yml up -d
-uv run pytest tests/integration
-docker compose -f docker-compose.test.yml down
-```
-
-Cobertura (`uv run pytest --cov=app --cov-report=term-missing`), rodada mais recente:
-
-<details>
-<summary>Ver relatório completo</summary>
-
-```
-Camada          Statements   Miss   Cobertura
-domain          341          0      100.0%
-application     826          0      100.0%
-infrastructure  448          11     97.5%
-presentation    729          38     94.8%
-shared          38           0      100.0%
-------------------------------------------
-TOTAL           2428         50     98%
-
-313 passed, 5 warnings in 18.34s
-```
-
-</details>
-
-Domínio e aplicação (onde vive a regra de negócio) em 100% — as lacunas restantes são
-principalmente ramos de tratamento de exceção em controllers e trechos de bootstrap de
-infraestrutura, cobertos indiretamente pelos testes de integração.
-
-## Infraestrutura e deploy (Fase 2)
-
-### Arquitetura proposta
+## CI/CD e deploy
 
 ```mermaid
 flowchart LR
-    subgraph CICD["GitHub Actions (push na main)"]
-        direction LR
-        Lint[lint] --> Test[test] --> Build["build\n+ push imagem (GHCR)"]
-        Build --> Deploy["deploy\n(runner hospedado)\nterraform apply + kubectl apply"]
-    end
-
-    Build -->|"docker push"| GHCR[("GHCR\nghcr.io/.../fiap_tech_challenge_oficina")]
-
-    subgraph AWS["AWS Academy Learner Lab"]
-        subgraph Infra["Terraform (infra/) - idempotente a cada push"]
-            Cluster["Cluster EKS\n+ node group (EC2)"]
-            PG[("Postgres\n(Deployment + PVC)")]
-            Cluster --> PG
-        end
-
-        subgraph K8s["Manifestos da aplicação (k8s/)"]
-            direction TB
-            Migrate["Job: migrate\n(alembic upgrade head)"]
-            ApiDeploy["Deployment: oficina-api\n2-10 réplicas"]
-            Svc["Service: oficina-api\n(LoadBalancer)"]
-            HPA["HorizontalPodAutoscaler\nalvo 70% CPU"]
-            Migrate --> ApiDeploy
-            HPA -. escala .-> ApiDeploy
-            Svc --> ApiDeploy
-        end
-    end
-
-    Deploy -->|"terraform apply"| Cluster
-    Deploy -->|"kubectl apply"| K8s
-    GHCR --> ApiDeploy
-    ApiDeploy --> PG
-    Migrate --> PG
-    Cliente(["Cliente / Postman / Swagger"]) -->|"IP público do Load Balancer"| Svc
+    PR["Pull Request\n(develop ou main)"] --> CI["lint + manifestos\n+ testes"]
+    PushD["push em develop"] --> CI2["CI"] --> B1["build imagem\nghcr.io/...:sha"] --> D1["deploy\nHOMOLOGAÇÃO\n(oficina-homolog)"]
+    PushM["push em main"] --> CI3["CI"] --> B2["build imagem\nghcr.io/...:sha"] --> D2["deploy\nPRODUÇÃO\n(oficina-prod)"]
 ```
 
-- **Componentes da aplicação**: a mesma API FastAPI da Fase 1 (Clean Architecture),
-  agora rodando como `Deployment` com múltiplas réplicas atrás de um `Service` público.
-- **Infraestrutura provisionada**: `infra/` (Terraform) provisiona um **cluster EKS real**
-  na AWS (AWS Academy Learner Lab) com node group (EC2) e o Postgres dentro dele; `k8s/`
-  aplica os manifestos da própria API (Job de migration, Deployment, Service
-  `LoadBalancer`, HPA) nesse cluster.
-- **Fluxo de deploy**: todo push na `main` roda lint → testes → build/push da imagem
-  (GHCR) e então o job `deploy` (runner hospedado comum do GitHub — **não precisa de
-  runner self-hosted**, porque o alvo é um cluster na nuvem alcançável pela internet), em
-  steps separados e nomeados: autentica na AWS, roda `terraform apply` (idempotente - só
-  provisiona na primeira vez, depois só confirma que nada mudou), aponta o `kubectl` para
-  o cluster e aplica os manifestos (namespace/configmap, secret, migration, deployment/
-  service/HPA) com a tag da imagem recém publicada, termina com um smoke test e publica a
-  **URL pública da API** no resumo da execução do Actions. É Continuous Deployment de
-  verdade: o ambiente fica no ar entre um push e outro, acessível publicamente pelo IP do
-  Load Balancer, e é nele que roda a demonstração do vídeo (inclusive o HPA escalando sob
-  carga).
-  ⚠️ **As credenciais do AWS Academy expiram em poucas horas** — antes de cada execução
-  (ou sempre que a sessão expirar), é preciso atualizar os secrets do repositório com as
-  credenciais atuais do Learner Lab. Ver a lista completa de secrets necessários e o
-  passo a passo em [`k8s/README.md`](k8s/README.md#secrets-necessários-no-repositório-settings--secrets-and-variables--actions).
-  O Learner Lab às vezes também troca de **conta AWS inteira** entre sessões (não só as
-  credenciais) - nesse caso o bucket do state e as subnets de uma sessão anterior deixam
-  de existir; ver [`infra/README.md`](infra/README.md#️-o-aws-academy-pode-trocar-de-conta-a-cada-sessão-do-lab)
-  para como identificar e refazer o bootstrap.
+- `main` e `develop` são protegidas: sem commit direto, merge só por Pull Request com o
+  CI verde.
+- Fluxo: branch de feature → PR para `develop` (deploy em homologação) → PR de `develop`
+  para `main` (deploy em produção).
+- O job `deploy` lê do SSM o cluster e o banco do ambiente, cria Secret/ConfigMap, roda a
+  migration, aplica o overlay Kustomize com a imagem do commit, faz smoke test e publica
+  o endereço do Load Balancer — detalhes em [k8s/README.md](k8s/README.md).
 
-### Executar
+O job `deploy` só roda com a variável de repositório `DEPLOY_HABILITADO=true`
+(Settings → Secrets and variables → Actions → Variables) — desligue enquanto o cluster e
+os bancos não existirem (ex.: entre sessões do AWS Academy).
 
-| O quê | Onde |
+### Secrets necessários (Settings → Secrets and variables → Actions)
+
+| Escopo | Secret | Observação |
+|---|---|---|
+| Repositório | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credenciais da sessão atual do AWS Academy (expiram em poucas horas) |
+| Environments `homolog` e `production` | `JWT_SECRET_KEY` | Mesmo valor do environment correspondente no oficina-lambda-auth |
+| Environments `homolog` e `production` | `SEED_ADMIN_SENHA`, `SEED_ATENDENTE_SENHA`, `SEED_MECANICO_SENHA` | Senhas dos usuários de teste |
+
+### Integração com os outros repositórios
+
+Os repositórios não compartilham arquivos de estado: trocam informação pelo **SSM
+Parameter Store**.
+
+| Parâmetro | Gravado por | Lido por |
+|---|---|---|
+| `/oficina/eks/cluster_name` | oficina-infra-k8s | este repositório |
+| `/oficina/<ambiente>/db/{host,port,name,username,password}` | oficina-infra-db | este repositório, oficina-lambda-auth |
+| `/oficina/<ambiente>/sns/topic_arn` | oficina-lambda-auth | este repositório (opcional — sem ele, notificação em log) |
+| `/oficina/<ambiente>/api/lb_url` | este repositório | oficina-lambda-auth (destino do API Gateway) |
+
+Ordem para subir do zero: `oficina-infra-db` e `oficina-infra-k8s` → `oficina-app` →
+`oficina-lambda-auth`.
+
+## Evolução da Fase 2 para a Fase 3
+
+| Fase 2 | Fase 3 |
 |---|---|
-| Rodar a aplicação localmente (Docker Compose) | seção [Dados iniciais para uso](#dados-iniciais-para-uso) acima |
-| Provisionar o cluster EKS + banco na AWS (primeira vez, manual) | [`infra/README.md`](infra/README.md) (`terraform apply`) — inclui credenciais do Academy e bootstrap do backend remoto |
-| Aplicar os manifestos da aplicação no cluster | [`k8s/README.md`](k8s/README.md) (`kubectl apply -f k8s/`) |
-| Pipeline de CI/CD | [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) |
-| **Destruir tudo (evitar cobrança no lab)** | [`infra/README.md`](infra/README.md#-destruir-tudo-importante--evita-cobrança-continuada-no-aws-academy) |
-
-### Collection da API e vídeo demonstrativo
-
-- **Collection completa das APIs**: [`docs/openapi.json`](docs/openapi.json) — especificação
-  OpenAPI gerada direto do código (`app.openapi()`), sempre em sincronia com os endpoints
-  reais. Importe no Postman (**File → Import** → selecione o arquivo) para gerar a
-  collection completa automaticamente, ou acesse o Swagger UI (`/docs`) de qualquer
-  ambiente em execução (local ou nuvem - ver [Documentação da API](#documentação-da-api)).
-  Não existe um link fixo publicado de propósito: a URL pública muda a cada vez que o
-  cluster é recriado (ver [Infraestrutura e deploy](#infraestrutura-e-deploy-fase-2)) -
-  ao importar a collection, basta ajustar a variável de `base_url` para onde a API
-  estiver rodando no momento (`http://localhost:8000` local, ou a URL do Load Balancer
-  do deploy atual, disponível no resumo da execução do job `deploy` no GitHub Actions).
-- Vídeo demonstrativo (deploy, execução do CI/CD, consumo das APIs, escalabilidade via
-  HPA): _a preencher na entrega._
+| Um repositório com app + Terraform | 4 repositórios, cada um com CI/CD próprio |
+| Postgres em container dentro do cluster | PostgreSQL gerenciado (RDS), um por ambiente |
+| Um ambiente (`main`) | Homologação (`develop`) e produção (`main`) |
+| Cliente provava posse da OS com `?documento=` em rota pública | Cliente autentica por CPF na Function serverless e usa JWT |
+| Acesso direto ao Load Balancer | API Gateway na frente, com Lambda authorizer |
+| Notificação por SMTP direto da API | Evento no SNS, entregue por Function serverless |
+| Logs em texto, sem métricas | Datadog: APM, logs JSON correlacionados, métricas de negócio, dashboards e alertas |
+| Só os timestamps de execução da OS | Histórico de todas as transições (tempo por etapa) |
 
 ## Segurança
-
-Scan de vulnerabilidades (SAST + SCA), rodado a cada release:
 
 ```bash
 uv run bandit -r app scripts   # análise estática do código
 uv run pip-audit               # CVEs conhecidas nas dependências
 ```
 
-Resultado mais recente e cobertura por categoria do OWASP Top 10 em
+Resultado e cobertura do OWASP Top 10 em
 [docs/relatorio-vulnerabilidades.md](docs/relatorio-vulnerabilidades.md).
 
 ## Colaboradores

@@ -1,0 +1,26 @@
+# Variáveis não sensíveis e iguais nos dois ambientes. O que muda por ambiente
+# (ENVIRONMENT, DD_ENV) vem do overlay; o que é descoberto no deploy (DATABASE_URL,
+# SNS_TOPIC_ARN, versão) é criado pelo CI/CD no Secret oficina-secrets e no ConfigMap
+# oficina-runtime - ver .github/workflows/ci-cd.yml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oficina-config
+data:
+  APP_NAME: "Oficina Mecânica API"
+  JWT_EXPIRACAO_MINUTOS: "60"
+  SEED_ADMIN_EMAIL: "admin@oficina.com.br"
+  SEED_ATENDENTE_EMAIL: "atendente@oficina.com.br"
+  SEED_MECANICO_EMAIL: "mecanico@oficina.com.br"
+  # observabilidade: logs JSON (coletados do stdout pelo Datadog Agent) e métricas de
+  # negócio via DogStatsD no Agent do próprio node.
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  METRICAS_BACKEND: "datadog"
+  DD_SERVICE: "oficina-api"
+  DD_LOGS_INJECTION: "true"
+  DD_TRACE_SAMPLE_RATE: "1"
+  # gera métricas de runtime do Python (GC, threads, memória) no APM.
+  DD_RUNTIME_METRICS_ENABLED: "true"
+  # região usada pelo boto3 para publicar no SNS (credenciais: instance profile do node).
+  AWS_DEFAULT_REGION: "us-east-1"

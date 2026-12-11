@@ -1493,10 +1493,16 @@
     "/api/v1/ordens-servico/{ordem_id}/orcamento/aprovar": {
       "post": {
         "tags": [
-          "ordens-servico"
+          "ordens-servico",
+          "cliente"
         ],
         "summary": "Aprovar Orcamento",
         "operationId": "aprovar_orcamento_api_v1_ordens_servico__ordem_id__orcamento_aprovar_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "ordem_id",
@@ -1506,17 +1512,6 @@
               "type": "integer",
               "title": "Ordem Id"
             }
-          },
-          {
-            "name": "documento",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "CPF ou CNPJ do cliente dono da OS",
-              "title": "Documento"
-            },
-            "description": "CPF ou CNPJ do cliente dono da OS"
           }
         ],
         "responses": {
@@ -1546,10 +1541,16 @@
     "/api/v1/ordens-servico/{ordem_id}/orcamento/reprovar": {
       "post": {
         "tags": [
-          "ordens-servico"
+          "ordens-servico",
+          "cliente"
         ],
         "summary": "Reprovar Orcamento",
         "operationId": "reprovar_orcamento_api_v1_ordens_servico__ordem_id__orcamento_reprovar_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "ordem_id",
@@ -1559,17 +1560,6 @@
               "type": "integer",
               "title": "Ordem Id"
             }
-          },
-          {
-            "name": "documento",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "CPF ou CNPJ do cliente dono da OS",
-              "title": "Documento"
-            },
-            "description": "CPF ou CNPJ do cliente dono da OS"
           }
         ],
         "responses": {
@@ -1737,6 +1727,72 @@
         }
       }
     },
+    "/api/v1/ordens-servico/minhas": {
+      "get": {
+        "tags": [
+          "ordens-servico",
+          "cliente"
+        ],
+        "summary": "Listar Minhas Ordens Servico",
+        "operationId": "listar_minhas_ordens_servico_api_v1_ordens_servico_minhas_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrdemServicoSchema"
+                  },
+                  "title": "Response Listar Minhas Ordens Servico Api V1 Ordens Servico Minhas Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ordens-servico/relatorios/tempo-medio-execucao": {
       "get": {
         "tags": [
@@ -1751,6 +1807,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RelatorioTempoMedioExecucaoSchema"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ordens-servico/relatorios/tempo-medio-por-status": {
+      "get": {
+        "tags": [
+          "ordens-servico"
+        ],
+        "summary": "Relatorio Tempo Medio Por Status",
+        "operationId": "relatorio_tempo_medio_por_status_api_v1_ordens_servico_relatorios_tempo_medio_por_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TempoMedioStatusSchema"
+                  },
+                  "type": "array",
+                  "title": "Response Relatorio Tempo Medio Por Status Api V1 Ordens Servico Relatorios Tempo Medio Por Status Get"
                 }
               }
             }
@@ -1813,10 +1899,16 @@
     "/api/v1/ordens-servico/{ordem_id}/status": {
       "get": {
         "tags": [
-          "ordens-servico"
+          "ordens-servico",
+          "cliente"
         ],
         "summary": "Consultar Status Ordem Servico",
         "operationId": "consultar_status_ordem_servico_api_v1_ordens_servico__ordem_id__status_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "ordem_id",
@@ -1826,17 +1918,6 @@
               "type": "integer",
               "title": "Ordem Id"
             }
-          },
-          {
-            "name": "documento",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "description": "CPF ou CNPJ do cliente dono da OS",
-              "title": "Documento"
-            },
-            "description": "CPF ou CNPJ do cliente dono da OS"
           }
         ],
         "responses": {
@@ -1944,6 +2025,10 @@
           "telefone": {
             "type": "string",
             "title": "Telefone"
+          },
+          "ativo": {
+            "type": "boolean",
+            "title": "Ativo"
           }
         },
         "type": "object",
@@ -1952,7 +2037,8 @@
           "nome",
           "documento",
           "email",
-          "telefone"
+          "telefone",
+          "ativo"
         ],
         "title": "ClienteSchema"
       },
@@ -1980,6 +2066,12 @@
             "maxLength": 20,
             "minLength": 8,
             "title": "Telefone"
+          },
+          "ativo": {
+            "type": "boolean",
+            "title": "Ativo",
+            "description": "Cliente inativo não consegue se autenticar por CPF (Function de auth).",
+            "default": true
           }
         },
         "type": "object",
@@ -2299,6 +2391,13 @@
               }
             ],
             "title": "Finalizada Em"
+          },
+          "historico": {
+            "items": {
+              "$ref": "#/components/schemas/TransicaoStatusSchema"
+            },
+            "type": "array",
+            "title": "Historico"
           }
         },
         "type": "object",
@@ -2307,7 +2406,8 @@
           "status",
           "recebida_em",
           "execucao_iniciada_em",
-          "finalizada_em"
+          "finalizada_em",
+          "historico"
         ],
         "title": "OrdemServicoStatusSchema"
       },
@@ -2572,6 +2672,29 @@
         ],
         "title": "ServicoUpdateSchema"
       },
+      "TempoMedioStatusSchema": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "quantidade_passagens": {
+            "type": "integer",
+            "title": "Quantidade Passagens"
+          },
+          "tempo_medio_horas": {
+            "type": "number",
+            "title": "Tempo Medio Horas"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "quantidade_passagens",
+          "tempo_medio_horas"
+        ],
+        "title": "TempoMedioStatusSchema"
+      },
       "TokenResponseSchema": {
         "properties": {
           "access_token": {
@@ -2589,6 +2712,37 @@
           "access_token"
         ],
         "title": "TokenResponseSchema"
+      },
+      "TransicaoStatusSchema": {
+        "properties": {
+          "status_anterior": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Anterior"
+          },
+          "status_novo": {
+            "type": "string",
+            "title": "Status Novo"
+          },
+          "ocorrida_em": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ocorrida Em"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status_anterior",
+          "status_novo",
+          "ocorrida_em"
+        ],
+        "title": "TransicaoStatusSchema"
       },
       "UsuarioCreateSchema": {
         "properties": {
