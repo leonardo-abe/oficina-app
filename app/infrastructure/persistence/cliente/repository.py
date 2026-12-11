@@ -16,6 +16,7 @@ class SQLAlchemyClienteRepository:
             documento=cliente.documento.valor,
             email=cliente.email,
             telefone=cliente.telefone,
+            ativo=cliente.ativo,
         )
         self._session.add(model)
         await self._session.flush()
@@ -51,6 +52,7 @@ class SQLAlchemyClienteRepository:
         model.documento = cliente.documento.valor
         model.email = cliente.email
         model.telefone = cliente.telefone
+        model.ativo = cliente.ativo
         await self._session.flush()
         await self._session.refresh(model)
         return self._to_entity(model)
@@ -68,4 +70,5 @@ class SQLAlchemyClienteRepository:
             documento=Documento(valor=model.documento),
             email=model.email,
             telefone=model.telefone,
+            ativo=model.ativo,
         )

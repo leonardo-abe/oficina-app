@@ -1,6 +1,6 @@
 from app.domain.usuario.value_objects import Perfil
 
-from ._auth import auth_headers
+from ._auth import auth_headers, cliente_headers
 
 _CLIENTE = {
     "nome": "Maria Silva",
@@ -122,7 +122,7 @@ async def test_fluxo_completo_de_status(client):
     )
     aprovado = await client.post(
         f"/api/v1/ordens-servico/{ordem_id}/orcamento/aprovar",
-        params={"documento": _CLIENTE["documento"]},
+        headers=cliente_headers(ordem["cliente_id"]),
     )
     finalizado = await client.post(
         f"/api/v1/ordens-servico/{ordem_id}/execucao/finalizar",
@@ -206,14 +206,14 @@ async def test_reprovacao(client):
 
     resposta = await client.post(
         f"/api/v1/ordens-servico/{ordem_id}/orcamento/reprovar",
-        params={"documento": _CLIENTE["documento"]},
+        headers=cliente_headers(ordem["cliente_id"]),
     )
 
     assert resposta.status_code == 200
     assert resposta.json()["status"] == "REPROVADA"
 
 
-async def test_aprovacao_de_orcamento_com_documento_errado_retorna_404(client):
+async def test_aprovacao_de_orcamento_de_outro_cliente_retorna_404(client):
     ordem = await _criar_ordem_com_itens(client)
     ordem_id = ordem["id"]
     await client.post(
@@ -225,10 +225,24 @@ async def test_aprovacao_de_orcamento_com_documento_errado_retorna_404(client):
 
     resposta = await client.post(
         f"/api/v1/ordens-servico/{ordem_id}/orcamento/aprovar",
-        params={"documento": "52998224725"},
+        headers=cliente_headers(ordem["cliente_id"] + 1),
     )
 
     assert resposta.status_code == 404
+
+
+async def test_aprovacao_de_orcamento_sem_token_de_cliente_retorna_401(client):
+    ordem = await _criar_ordem_com_itens(client)
+
+    sem_token = await client.post(f"/api/v1/ordens-servico/{ordem['id']}/orcamento/aprovar")
+    # token de funcionário não vale nas rotas do cliente final
+    token_funcionario = await client.post(
+        f"/api/v1/ordens-servico/{ordem['id']}/orcamento/aprovar",
+        headers=auth_headers(Perfil.ADMIN),
+    )
+
+    assert sem_token.status_code == 401
+    assert token_funcionario.status_code == 401
 
 
 async def test_listar_e_buscar_administrativo(client):
@@ -305,7 +319,7 @@ async def test_listagem_ordena_por_prioridade_de_status_e_exclui_finalizadas_e_e
     )
     await client.post(
         f"/api/v1/ordens-servico/{execucao['id']}/orcamento/aprovar",
-        params={"documento": _CLIENTE["documento"]},
+        headers=cliente_headers(cliente_id),
     )
 
     await client.post(
@@ -318,7 +332,7 @@ async def test_listagem_ordena_por_prioridade_de_status_e_exclui_finalizadas_e_e
     )
     await client.post(
         f"/api/v1/ordens-servico/{entregue['id']}/orcamento/aprovar",
-        params={"documento": _CLIENTE["documento"]},
+        headers=cliente_headers(cliente_id),
     )
     await client.post(
         f"/api/v1/ordens-servico/{entregue['id']}/execucao/finalizar",
@@ -337,30 +351,74 @@ async def test_listagem_ordena_por_prioridade_de_status_e_exclui_finalizadas_e_e
     assert entregue["id"] not in ids_em_ordem
 
 
-async def test_consulta_publica_de_status(client):
+async def test_cliente_consulta_status_e_historico_da_propria_os(client):
     ordem = await _criar_ordem_com_itens(client)
-
-    correta = await client.get(
-        f"/api/v1/ordens-servico/{ordem['id']}/status", params={"documento": "11144477735"}
+    await client.post(
+        f"/api/v1/ordens-servico/{ordem['id']}/diagnostico", headers=auth_headers(Perfil.MECANICO)
     )
-    errada = await client.get(
-        f"/api/v1/ordens-servico/{ordem['id']}/status", params={"documento": "52998224725"}
+
+    propria = await client.get(
+        f"/api/v1/ordens-servico/{ordem['id']}/status",
+        headers=cliente_headers(ordem["cliente_id"]),
+    )
+    de_outro = await client.get(
+        f"/api/v1/ordens-servico/{ordem['id']}/status",
+        headers=cliente_headers(ordem["cliente_id"] + 1),
     )
     inexistente = await client.get(
-        "/api/v1/ordens-servico/999/status", params={"documento": "11144477735"}
+        "/api/v1/ordens-servico/999/status", headers=cliente_headers(ordem["cliente_id"])
     )
-    # ID-004: documento mal formado não pode virar 422 - precisa ser 404 igual a um
-    # ordem_id inexistente, senão um atacante distingue "OS existe" de "OS não existe"
-    # sem precisar de nenhum documento válido.
-    malformado = await client.get(
-        f"/api/v1/ordens-servico/{ordem['id']}/status", params={"documento": "123"}
+    sem_token = await client.get(f"/api/v1/ordens-servico/{ordem['id']}/status")
+
+    assert propria.status_code == 200
+    assert propria.json()["status"] == "EM_DIAGNOSTICO"
+    assert [item["status_novo"] for item in propria.json()["historico"]] == [
+        "RECEBIDA",
+        "EM_DIAGNOSTICO",
+    ]
+    # OS de outro cliente = 404 (igual a inexistente), nunca 403
+    assert de_outro.status_code == 404
+    assert inexistente.status_code == 404
+    assert sem_token.status_code == 401
+
+
+async def test_cliente_lista_somente_as_proprias_os(client):
+    ordem = await _criar_ordem_com_itens(client)
+    await _criar_ordem_com_itens(client, documento="52998224725", placa="DEF5678")
+
+    resposta = await client.get(
+        "/api/v1/ordens-servico/minhas", headers=cliente_headers(ordem["cliente_id"])
     )
 
-    assert correta.status_code == 200
-    assert correta.json()["status"] == "RECEBIDA"
-    assert errada.status_code == 404
-    assert inexistente.status_code == 404
-    assert malformado.status_code == 404
+    assert resposta.status_code == 200
+    assert [item["id"] for item in resposta.json()] == [ordem["id"]]
+
+
+async def test_relatorio_tempo_medio_por_status(client):
+    ordem = await _criar_ordem_com_itens(client)
+    await client.post(
+        f"/api/v1/ordens-servico/{ordem['id']}/diagnostico", headers=auth_headers(Perfil.MECANICO)
+    )
+    await client.post(
+        f"/api/v1/ordens-servico/{ordem['id']}/orcamento/gerar",
+        headers=auth_headers(Perfil.MECANICO),
+    )
+
+    resposta_admin = await client.get(
+        "/api/v1/ordens-servico/relatorios/tempo-medio-por-status",
+        headers=auth_headers(Perfil.ADMIN),
+    )
+    resposta_mecanico = await client.get(
+        "/api/v1/ordens-servico/relatorios/tempo-medio-por-status",
+        headers=auth_headers(Perfil.MECANICO),
+    )
+
+    assert resposta_admin.status_code == 200
+    por_status = {item["status"]: item for item in resposta_admin.json()}
+    # RECEBIDA e EM_DIAGNOSTICO já foram concluídos; AGUARDANDO_APROVACAO segue em aberto
+    assert set(por_status) == {"RECEBIDA", "EM_DIAGNOSTICO"}
+    assert por_status["EM_DIAGNOSTICO"]["quantidade_passagens"] == 1
+    assert resposta_mecanico.status_code == 403
 
 
 async def test_relatorio_tempo_medio_execucao_apenas_admin(client):
@@ -375,17 +433,3 @@ async def test_relatorio_tempo_medio_execucao_apenas_admin(client):
     assert resposta_admin.status_code == 200
     assert resposta_admin.json()["quantidade_ordens_finalizadas"] == 0
     assert resposta_atendente.status_code == 403
-
-
-async def test_consulta_publica_de_status_com_muitas_tentativas_retorna_429(client):
-    # ID-005: sem rate limiting, a rota pública de status podia ser varrida
-    # sequencialmente por ordem_id sem limite. Limite configurado é 20/minuto por IP.
-    respostas = [
-        await client.get(
-            "/api/v1/ordens-servico/999/status", params={"documento": "11144477735"}
-        )
-        for _ in range(21)
-    ]
-
-    assert [r.status_code for r in respostas[:20]] == [404] * 20
-    assert respostas[20].status_code == 429

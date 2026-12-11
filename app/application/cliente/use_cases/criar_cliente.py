@@ -1,4 +1,5 @@
 from app.application.cliente.dtos import ClienteOutput, CriarClienteInput
+from app.application.cliente.mappers import cliente_to_output
 from app.application.cliente.ports import ClienteRepositoryProtocol
 from app.domain.cliente.entities import Cliente
 from app.domain.cliente.exceptions import DocumentoJaCadastradoError
@@ -19,10 +20,4 @@ class CriarClienteUseCase:
         )
         criado = await self._cliente_repository.criar(cliente)
 
-        return ClienteOutput(
-            id=criado.id,
-            nome=criado.nome,
-            documento=criado.documento.valor,
-            email=criado.email,
-            telefone=criado.telefone,
-        )
+        return cliente_to_output(criado)

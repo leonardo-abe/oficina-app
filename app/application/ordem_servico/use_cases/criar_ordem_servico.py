@@ -1,7 +1,10 @@
 from app.application.cliente.ports import ClienteRepositoryProtocol
 from app.application.ordem_servico.dtos import CriarOrdemServicoInput, OrdemServicoOutput
 from app.application.ordem_servico.mappers import ordem_servico_to_output
-from app.application.ordem_servico.ports import OrdemServicoRepositoryProtocol
+from app.application.ordem_servico.ports import (
+    MetricasOrdemServicoProtocol,
+    OrdemServicoRepositoryProtocol,
+)
 from app.application.peca.ports import PecaRepositoryProtocol
 from app.application.servico.ports import ServicoRepositoryProtocol
 from app.application.veiculo.ports import VeiculoRepositoryProtocol
@@ -21,12 +24,14 @@ class CriarOrdemServicoUseCase:
         veiculo_repository: VeiculoRepositoryProtocol,
         servico_repository: ServicoRepositoryProtocol,
         peca_repository: PecaRepositoryProtocol,
+        metricas: MetricasOrdemServicoProtocol,
     ) -> None:
         self._ordem_servico_repository = ordem_servico_repository
         self._cliente_repository = cliente_repository
         self._veiculo_repository = veiculo_repository
         self._servico_repository = servico_repository
         self._peca_repository = peca_repository
+        self._metricas = metricas
 
     async def executar(self, entrada: CriarOrdemServicoInput) -> OrdemServicoOutput:
         cliente = await self._cliente_repository.buscar_por_id(entrada.cliente_id)
@@ -83,5 +88,6 @@ class CriarOrdemServicoUseCase:
 
         ordem.validar_possui_itens()
         ordem_criada = await self._ordem_servico_repository.criar(ordem)
+        self._metricas.registrar_criacao()
 
         return ordem_servico_to_output(ordem_criada)
