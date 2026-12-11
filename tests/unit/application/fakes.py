@@ -1,5 +1,7 @@
+from collections import defaultdict
 from dataclasses import replace
 
+from app.application.ordem_servico.dtos import TempoMedioStatusOutput
 from app.domain.cliente.entities import Cliente
 from app.domain.ordem_servico.entities import OrdemServico
 from app.domain.peca.entities import Peca
@@ -175,9 +177,55 @@ class FakeOrdemServicoRepository:
     async def listar(self, limit: int = 50, offset: int = 0) -> list[OrdemServico]:
         return list(self._ordens.values())[offset : offset + limit]
 
+    async def listar_por_cliente(
+        self, cliente_id: int, limit: int = 50, offset: int = 0
+    ) -> list[OrdemServico]:
+        do_cliente = [o for o in self._ordens.values() if o.cliente_id == cliente_id]
+        do_cliente.sort(key=lambda ordem: ordem.recebida_em, reverse=True)
+        return do_cliente[offset : offset + limit]
+
     async def atualizar(self, ordem: OrdemServico) -> OrdemServico:
         self._ordens[ordem.id] = ordem
         return ordem
+
+    async def tempo_medio_por_status(self) -> list[TempoMedioStatusOutput]:
+        duracoes: dict[str, list[float]] = defaultdict(list)
+        for ordem in self._ordens.values():
+            historico = ordem.historico_status
+            for entrada, saida in zip(historico, historico[1:], strict=False):
+                duracoes[entrada.status_novo.value].append(
+                    (saida.ocorrida_em - entrada.ocorrida_em).total_seconds()
+                )
+        return [
+            TempoMedioStatusOutput(
+                status=status,
+                quantidade_passagens=len(valores),
+                tempo_medio_horas=sum(valores) / len(valores) / 3600,
+            )
+            for status, valores in sorted(duracoes.items())
+        ]
+
+
+class FakeMetricasOrdemServico:
+    def __init__(self) -> None:
+        self.criacoes = 0
+        self.transicoes: list[tuple[str, str, float]] = []
+        self.falhas_integracao: list[tuple[str, str]] = []
+        self.falhas_processamento: list[tuple[str, str]] = []
+
+    def registrar_criacao(self) -> None:
+        self.criacoes += 1
+
+    def registrar_transicao(self, status_anterior, status_novo, segundos_no_status_anterior):
+        self.transicoes.append(
+            (status_anterior.value, status_novo.value, segundos_no_status_anterior)
+        )
+
+    def registrar_falha_integracao(self, integracao: str, operacao: str) -> None:
+        self.falhas_integracao.append((integracao, operacao))
+
+    def registrar_falha_processamento(self, operacao: str, tipo: str) -> None:
+        self.falhas_processamento.append((operacao, tipo))
 
 
 class FakeUsuarioRepository:
@@ -230,3 +278,13 @@ class FakeNotificadorOrcamento:
         self.notificacoes_de_status.append(
             (destinatario_nome, destinatario_email, ordem.id, ordem.status)
         )
+
+
+class FakeNotificadorQueFalha:
+    """Simula o canal de notificação (SNS/SMTP) fora do ar."""
+
+    async def notificar_orcamento_gerado(self, destinatario_nome, destinatario_email, ordem):
+        raise ConnectionError("canal de notificação indisponível")
+
+    async def notificar_mudanca_status(self, destinatario_nome, destinatario_email, ordem):
+        raise ConnectionError("canal de notificação indisponível")

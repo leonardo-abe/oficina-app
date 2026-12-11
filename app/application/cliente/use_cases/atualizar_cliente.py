@@ -1,4 +1,5 @@
 from app.application.cliente.dtos import AtualizarClienteInput, ClienteOutput
+from app.application.cliente.mappers import cliente_to_output
 from app.application.cliente.ports import ClienteRepositoryProtocol
 from app.domain.cliente.exceptions import ClienteNaoEncontradoError, DocumentoJaCadastradoError
 from app.domain.cliente.value_objects import Documento
@@ -24,12 +25,7 @@ class AtualizarClienteUseCase:
         cliente.documento = documento
         cliente.email = entrada.email
         cliente.telefone = entrada.telefone
+        cliente.ativo = entrada.ativo
         atualizado = await self._cliente_repository.atualizar(cliente)
 
-        return ClienteOutput(
-            id=atualizado.id,
-            nome=atualizado.nome,
-            documento=atualizado.documento.valor,
-            email=atualizado.email,
-            telefone=atualizado.telefone,
-        )
+        return cliente_to_output(atualizado)

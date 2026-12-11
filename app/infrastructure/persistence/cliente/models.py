@@ -1,4 +1,4 @@
-from sqlalchemy import String
+from sqlalchemy import Boolean, String, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.db.session import Base
@@ -12,3 +12,4 @@ class ClienteModel(Base):
     documento: Mapped[str] = mapped_column(String(14), nullable=False, unique=True, index=True)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     telefone: Mapped[str] = mapped_column(String(20), nullable=False)
+    ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())

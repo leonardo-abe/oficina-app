@@ -18,6 +18,7 @@ from app.domain.servico.exceptions import ServicoNaoEncontradoError
 from app.domain.veiculo.exceptions import VeiculoNaoEncontradoError
 from tests.unit.application.fakes import (
     FakeClienteRepository,
+    FakeMetricasOrdemServico,
     FakeOrdemServicoRepository,
     FakePecaRepository,
     FakeServicoRepository,
@@ -32,14 +33,41 @@ from ._fixtures import (
 )
 
 
-def _montar_use_case(cliente_repo=None, veiculo_repo=None, servico_repo=None, peca_repo=None):
+def _montar_use_case(
+    cliente_repo=None, veiculo_repo=None, servico_repo=None, peca_repo=None, metricas=None
+):
     return CriarOrdemServicoUseCase(
         ordem_servico_repository=FakeOrdemServicoRepository(),
         cliente_repository=cliente_repo or FakeClienteRepository(),
         veiculo_repository=veiculo_repo or FakeVeiculoRepository(),
         servico_repository=servico_repo or FakeServicoRepository(),
         peca_repository=peca_repo or FakePecaRepository(),
+        metricas=metricas or FakeMetricasOrdemServico(),
     )
+
+
+async def test_criar_ordem_servico_registra_metrica_de_criacao():
+    cliente_repo, veiculo_repo, servico_repo = (
+        FakeClienteRepository(),
+        FakeVeiculoRepository(),
+        FakeServicoRepository(),
+    )
+    cliente = await criar_cliente_padrao(cliente_repo)
+    veiculo = await criar_veiculo_padrao(veiculo_repo, cliente.id)
+    servico = await criar_servico_padrao(servico_repo)
+    metricas = FakeMetricasOrdemServico()
+    use_case = _montar_use_case(cliente_repo, veiculo_repo, servico_repo, metricas=metricas)
+
+    await use_case.executar(
+        CriarOrdemServicoInput(
+            cliente_id=cliente.id,
+            veiculo_id=veiculo.id,
+            itens_servico=[ItemServicoInput(servico_id=servico.id)],
+            itens_peca=[],
+        )
+    )
+
+    assert metricas.criacoes == 1
 
 
 async def test_criar_ordem_servico_com_item_de_servico_e_peca():

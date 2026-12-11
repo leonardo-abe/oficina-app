@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.usuario.dtos import TokenPayload
+from app.application.usuario.dtos import ClienteAutenticado, TokenPayload
 from app.application.usuario.use_cases import AutenticarUsuarioUseCase, CriarUsuarioUseCase
 from app.domain.usuario.value_objects import Perfil
 from app.infrastructure.db.session import get_session
@@ -68,17 +68,30 @@ def get_criar_usuario_use_case(
     )
 
 
-def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
-    token_provider: JWTTokenProvider = Depends(get_token_provider),
-) -> TokenPayload:
+def _extrair_token(credentials: HTTPAuthorizationCredentials | None) -> str:
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Não autenticado.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return token_provider.decodificar_token(credentials.credentials)
+    return credentials.credentials
+
+
+def get_current_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    token_provider: JWTTokenProvider = Depends(get_token_provider),
+) -> TokenPayload:
+    return token_provider.decodificar_token(_extrair_token(credentials))
+
+
+def get_cliente_autenticado(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    token_provider: JWTTokenProvider = Depends(get_token_provider),
+) -> ClienteAutenticado:
+    """Rotas do cliente final: exige o JWT de cliente emitido pela Function de
+    autenticação por CPF (POST /auth no API Gateway)."""
+    return token_provider.decodificar_token_cliente(_extrair_token(credentials))
 
 
 def require_roles(*perfis_permitidos: Perfil) -> Callable[[TokenPayload], TokenPayload]:

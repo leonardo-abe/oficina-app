@@ -1,0 +1,28 @@
+# Produção: deploy automático a cada push na branch "main" (que só recebe código via
+# Pull Request). Escala de 2 a 10 réplicas pelo HPA (alvo de 70% de CPU).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: oficina-prod
+
+resources:
+  - namespace.yaml
+  - ../../base
+
+labels:
+  - pairs:
+      tags.datadoghq.com/env: prod
+    includeSelectors: false
+    includeTemplates: true
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: oficina-config
+    patch: |-
+      - op: add
+        path: /data/ENVIRONMENT
+        value: production
+      - op: add
+        path: /data/DD_ENV
+        value: prod

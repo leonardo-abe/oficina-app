@@ -1,4 +1,5 @@
 from app.application.cliente.dtos import ClienteOutput
+from app.application.cliente.mappers import cliente_to_output
 from app.application.cliente.ports import ClienteRepositoryProtocol
 from app.domain.cliente.exceptions import ClienteNaoEncontradoError
 from app.domain.cliente.value_objects import Documento
@@ -14,10 +15,4 @@ class BuscarClientePorDocumentoUseCase:
         if cliente is None:
             raise ClienteNaoEncontradoError(documento)
 
-        return ClienteOutput(
-            id=cliente.id,
-            nome=cliente.nome,
-            documento=cliente.documento.valor,
-            email=cliente.email,
-            telefone=cliente.telefone,
-        )
+        return cliente_to_output(cliente)

@@ -8,6 +8,9 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?defina POSTGRES_USER no .env}:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@db:5432/${POSTGRES_DB:?defina POSTGRES_DB no .env}
+      # local não tem Datadog Agent: desliga o envio de traces do ddtrace-run (as
+      # métricas de negócio já usam METRICAS_BACKEND=log pelo .env).
+      DD_TRACE_ENABLED: "false"
     depends_on:
       db:
         condition: service_healthy

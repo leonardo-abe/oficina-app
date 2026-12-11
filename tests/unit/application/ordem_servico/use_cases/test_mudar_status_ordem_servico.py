@@ -15,14 +15,22 @@ from app.domain.peca.entities import Peca
 from app.domain.shared.value_objects import Money
 from tests.unit.application.fakes import (
     FakeClienteRepository,
+    FakeMetricasOrdemServico,
     FakeNotificadorOrcamento,
+    FakeNotificadorQueFalha,
     FakeOrdemServicoRepository,
     FakePecaRepository,
 )
 
+from ._fixtures import criar_cliente_padrao
+
 
 def _use_case(
-    ordem_repositorio=None, peca_repositorio=None, cliente_repositorio=None, notificador=None
+    ordem_repositorio=None,
+    peca_repositorio=None,
+    cliente_repositorio=None,
+    notificador=None,
+    metricas=None,
 ) -> tuple[MudarStatusOrdemServicoUseCase, FakeNotificadorOrcamento]:
     notificador = notificador or FakeNotificadorOrcamento()
     use_case = MudarStatusOrdemServicoUseCase(
@@ -30,8 +38,46 @@ def _use_case(
         peca_repositorio or FakePecaRepository(),
         cliente_repositorio or FakeClienteRepository(),
         notificador,
+        metricas or FakeMetricasOrdemServico(),
     )
     return use_case, notificador
+
+
+async def test_mudar_status_registra_historico_e_metrica_de_tempo_no_status():
+    repositorio = FakeOrdemServicoRepository()
+    ordem = await repositorio.criar(OrdemServico(cliente_id=1, veiculo_id=1))
+    metricas = FakeMetricasOrdemServico()
+    use_case, _ = _use_case(ordem_repositorio=repositorio, metricas=metricas)
+
+    await use_case.executar(ordem.id, StatusOS.EM_DIAGNOSTICO)
+
+    atualizada = await repositorio.buscar_por_id(ordem.id)
+    assert [t.status_novo for t in atualizada.historico_status] == [
+        StatusOS.RECEBIDA,
+        StatusOS.EM_DIAGNOSTICO,
+    ]
+    [(anterior, novo, segundos)] = metricas.transicoes
+    assert (anterior, novo) == (StatusOS.RECEBIDA.value, StatusOS.EM_DIAGNOSTICO.value)
+    assert segundos >= 0
+
+
+async def test_mudar_status_com_falha_na_notificacao_mantem_transicao_e_registra_falha():
+    cliente_repositorio = FakeClienteRepository()
+    cliente = await criar_cliente_padrao(cliente_repositorio)
+    ordem_repositorio = FakeOrdemServicoRepository()
+    ordem = await ordem_repositorio.criar(OrdemServico(cliente_id=cliente.id, veiculo_id=1))
+    metricas = FakeMetricasOrdemServico()
+    use_case, _ = _use_case(
+        ordem_repositorio=ordem_repositorio,
+        cliente_repositorio=cliente_repositorio,
+        notificador=FakeNotificadorQueFalha(),
+        metricas=metricas,
+    )
+
+    resultado = await use_case.executar(ordem.id, StatusOS.EM_DIAGNOSTICO)
+
+    assert resultado.status == StatusOS.EM_DIAGNOSTICO.value
+    assert metricas.falhas_integracao == [("notificacao", "mudanca_status")]
 
 
 async def test_mudar_status_sucesso():

@@ -1,0 +1,46 @@
+# Homologação: deploy automático a cada push na branch "develop". Mesmo cluster EKS da
+# produção, isolado por namespace e com banco RDS próprio. Menor que a produção (1-3
+# réplicas) - só precisa validar a versão antes de promover para a main.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: oficina-homolog
+
+resources:
+  - namespace.yaml
+  - ../../base
+
+labels:
+  - pairs:
+      tags.datadoghq.com/env: homolog
+    includeSelectors: false
+    includeTemplates: true
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: oficina-config
+    patch: |-
+      - op: add
+        path: /data/ENVIRONMENT
+        value: homolog
+      - op: add
+        path: /data/DD_ENV
+        value: homolog
+  - target:
+      kind: Deployment
+      name: oficina-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: oficina-api
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3

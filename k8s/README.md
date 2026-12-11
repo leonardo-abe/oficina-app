@@ -1,108 +1,85 @@
 # Kubernetes (`/k8s`)
 
-Manifestos da **aplicação** (API + migration). O cluster (EKS) e o banco de dados
-(Postgres) são provisionados pelo Terraform em `/infra` - ver `infra/README.md`,
-inclusive a seção de credenciais do AWS Academy e a ordem certa de destroy.
+Manifestos da **aplicação** (API + migration), organizados com Kustomize. O cluster EKS
+é provisionado pelo repositório [oficina-infra-k8s](https://github.com/leonardo-abe/oficina-infra-k8s)
+(que também instala o `metrics-server` e o Datadog Agent) e os bancos RDS pelo
+[oficina-infra-db](https://github.com/leonardo-abe/oficina-infra-db).
 
-## Pré-requisitos
-
-- Cluster já criado e com `kubectl` apontando pra ele (`cd ../infra && terraform apply`,
-  depois `export KUBECONFIG="$(terraform output -raw kubeconfig_path)"`).
-- `metrics-server` instalado no cluster (necessário para o HPA funcionar; o EKS não vem
-  com ele por padrão):
-
-  ```bash
-  kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-  ```
-
-## Imagem da aplicação
-
-Os manifestos apontam para `ghcr.io/leonardo-abe/fiap_tech_challenge_oficina:local` - é só
-um placeholder de template (não "latest" de propósito, por rastreabilidade); o CI/CD
-substitui pela tag do commit (SHA) antes de aplicar (ver `.github/workflows/ci-cd.yml`).
-O pacote no GHCR é público, então o node do EKS consegue puxar a imagem direto do
-registry sem credencial nenhuma.
-
-## Aplicar
-
-```bash
-kubectl apply -f namespace.yaml
-
-# segredos reais - nunca commitar secret.yaml (já está no .gitignore)
-cp secret.yaml.example secret.yaml
-# edite secret.yaml com valores reais antes de aplicar (DATABASE_URL vem de
-# "terraform output -raw postgres_connection_string" em /infra)
-kubectl apply -f secret.yaml
-kubectl apply -f configmap.yaml
-
-kubectl apply -f migrate-job.yaml
-kubectl wait --for=condition=complete job/oficina-migrate -n oficina --timeout=120s
-
-kubectl apply -f deployment.yaml
-kubectl apply -f service.yaml
-kubectl apply -f hpa.yaml
-
-kubectl rollout status deployment/oficina-api -n oficina
+```
+k8s/
+├── base/                 # comum aos dois ambientes (sem namespace fixo)
+│   ├── configmap.yaml    # variáveis não sensíveis + Datadog (DD_SERVICE, logs JSON)
+│   ├── deployment.yaml   # API com ddtrace-run (APM), probes em /health
+│   ├── service.yaml      # NLB interno - só o API Gateway (VPC Link) chega nele
+│   └── hpa.yaml          # autoscaling por CPU (70%)
+├── overlays/
+│   ├── homolog/          # namespace oficina-homolog, 1-3 réplicas, DD_ENV=homolog
+│   └── prod/             # namespace oficina-prod, 2-10 réplicas, DD_ENV=prod
+├── jobs/
+│   └── migrate-job.yaml  # alembic upgrade head + seed, roda ANTES do Deployment
+└── secret.yaml.example   # só referência para deploy manual
 ```
 
-## Acessar a API (público, via Load Balancer)
+| Ambiente | Branch | Namespace | Réplicas (HPA) | Banco |
+|---|---|---|---|---|
+| Homologação | `develop` | `oficina-homolog` | 1 a 3 | RDS `oficina-homolog` |
+| Produção | `main` | `oficina-prod` | 2 a 10 | RDS `oficina-prod` |
 
-`service.yaml` é `type: LoadBalancer` - a AWS provisiona um Load Balancer real com IP/DNS
-público (leva alguns minutos para ficar pronto):
+## Deploy automático (caminho normal)
+
+O CI/CD ([`.github/workflows/ci-cd.yml`](../.github/workflows/ci-cd.yml)) faz tudo a
+cada push em `develop` ou `main`:
+
+1. Lê do SSM Parameter Store o nome do cluster e as credenciais do RDS do ambiente.
+2. Cria/atualiza o namespace, o Secret `oficina-secrets` (`DATABASE_URL`,
+   `JWT_SECRET_KEY`, senhas de seed) e o ConfigMap `oficina-runtime` (backend de
+   notificação, tópico SNS, versão).
+3. Roda o Job de migration e espera completar.
+4. Aplica o overlay com a imagem do commit (`kustomize edit set image`), espera o
+   rollout e faz um smoke test em `/health`.
+5. Grava o hostname do NLB interno em `/oficina/<ambiente>/api/nlb_hostname` - o VPC
+   Link do API Gateway (oficina-lambda-auth) aponta para ele. O NLB não tem endereço
+   público: o único caminho de fora para a API é o API Gateway.
+
+> Antes de destruir o cluster, apague os Services para o NLB não ficar órfão na VPC:
+> `kubectl delete svc oficina-api -n oficina-prod` e o mesmo com `-n oficina-homolog`.
+
+## Deploy manual (diagnóstico)
+
+Com `kubectl` apontando para o cluster (`aws eks update-kubeconfig --name oficina`):
 
 ```bash
-kubectl get svc oficina-api -n oficina -w
-# espere a coluna EXTERNAL-IP deixar de ser "<pending>"
+AMBIENTE=homolog            # ou prod
+NAMESPACE=oficina-$AMBIENTE
+TAG=<sha-do-commit>         # imagem já publicada no GHCR
 
-curl http://<EXTERNAL-IP>:8000/health
+kubectl apply -f overlays/$AMBIENTE/namespace.yaml
+# Secret e ConfigMap de runtime: ver secret.yaml.example
+kubectl kustomize overlays/$AMBIENTE | yq 'select(.kind == "ConfigMap")' | kubectl apply -f -
+sed "s|:local|:$TAG|" jobs/migrate-job.yaml | kubectl apply -n $NAMESPACE -f -
+kubectl wait --for=condition=complete job/oficina-migrate -n $NAMESPACE --timeout=180s
+(cd overlays/$AMBIENTE && kustomize edit set image oficina-api=ghcr.io/leonardo-abe/oficina-app:$TAG)
+kubectl apply -k overlays/$AMBIENTE
 ```
 
-## Gerar carga e observar o HPA escalando
+Para ver o que seria aplicado sem aplicar: `kubectl kustomize overlays/prod`.
+
+## Imagem
+
+`ghcr.io/leonardo-abe/oficina-app:<sha>` - sempre a tag do commit (imutável), nunca
+`latest`. O pacote no GHCR precisa estar **público** para os nodes do EKS puxarem sem
+credencial (GitHub → Packages → oficina-app → Package settings → Change visibility).
+
+## Observabilidade
+
+O Datadog Agent (DaemonSet instalado pelo oficina-infra-k8s) expõe DogStatsD e APM na
+porta do host. O Deployment aponta `DD_AGENT_HOST` para o IP do node e marca os pods com
+`tags.datadoghq.com/service` e `tags.datadoghq.com/env`, o que liga métricas de
+container, traces e logs ao mesmo serviço e ambiente no Datadog.
+
+## Testar o HPA
 
 ```bash
-kubectl get hpa -n oficina -w
-# em outro terminal, gere carga contra o EXTERNAL-IP acima, por exemplo com k6/hey, ou
-# um loop simples de curl em paralelo.
+kubectl get hpa -n oficina-prod -w
+# em outro terminal, gere carga (ex.: hey/k6) contra a URL do API Gateway
 ```
-
-## CD de verdade: pipeline do GitHub Actions mirando a nuvem
-
-O job `deploy` do workflow (`.github/workflows/ci-cd.yml`) roda num runner hospedado
-comum do GitHub (não precisa de runner self-hosted, já que o alvo é um cluster na nuvem
-alcançável pela internet) e atualiza **o mesmo cluster EKS persistente** a cada push na
-`main`: autentica na AWS com os secrets do repositório, roda
-`terraform apply` em `/infra` (idempotente - depois da primeira vez, só confirma que
-nada mudou) e aplica os manifestos deste diretório com a tag da imagem recém-publicada,
-em steps separados e nomeados (namespace/configmap, secret, migration, deployment/
-service/HPA, smoke test) - fácil de acompanhar passo a passo na aba *Actions* do GitHub.
-O último step busca e publica a URL pública da API (Load Balancer) direto no resumo da
-execução (`Summary` da run no Actions).
-
-**Antes de cada execução** (ou sempre que a sessão do AWS Academy expirar - dura poucas
-horas), atualize os secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e
-`AWS_SESSION_TOKEN` em `Settings → Secrets and variables → Actions` com as credenciais
-atuais do Learner Lab (aba **AWS Details → AWS CLI**). Sem isso, o job falha na
-autenticação - é esperado, não é um bug: é o trade-off documentado de usar um ambiente de
-laboratório com credenciais temporárias em vez de uma conta AWS permanente.
-
-### Secrets necessários no repositório (`Settings → Secrets and variables → Actions`)
-
-| Secret | O quê | Muda a cada sessão do Academy? |
-|---|---|---|
-| `AWS_ACCESS_KEY_ID` | Credencial temporária do Learner Lab | Sim |
-| `AWS_SECRET_ACCESS_KEY` | Credencial temporária do Learner Lab | Sim |
-| `AWS_SESSION_TOKEN` | Credencial temporária do Learner Lab | Sim |
-| `TF_STATE_BUCKET` | Nome do bucket S3 do backend remoto do Terraform (ver `infra/README.md`) | Não |
-| `AWS_SUBNET_IDS` | Lista de subnets, formato `["subnet-a","subnet-b","subnet-c"]` (ver `infra/README.md`) | Normalmente não (só se a conta do lab mudar) |
-| `POSTGRES_PASSWORD` | Senha do Postgres (mesma usada no `terraform.tfvars` em `/infra`) | Não |
-| `JWT_SECRET_KEY` | Segredo de assinatura dos JWTs da API | Não |
-| `SEED_ADMIN_SENHA` / `SEED_ATENDENTE_SENHA` / `SEED_MECANICO_SENHA` | Senhas dos usuários de seed criados pela API | Não |
-
-Só os três primeiros (credenciais AWS) precisam ser atualizados periodicamente; os
-demais são configurados uma única vez.
-
-Com os secrets em dia, qualquer push na `main` (merge de PR, por exemplo) atualiza
-automaticamente a imagem rodando no cluster - é esse fluxo que vale gravar no vídeo: um
-`git push`, a aba *Actions* do GitHub executando o job `deploy` ao vivo, e os pods em
-`kubectl get pods -n oficina -w` sendo substituídos pela nova versão, acessível
-publicamente pelo `EXTERNAL-IP` do Service.
