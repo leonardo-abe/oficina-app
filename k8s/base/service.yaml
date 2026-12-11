@@ -1,14 +1,19 @@
-# "LoadBalancer": no EKS provisiona um Load Balancer da AWS com DNS público. É o destino
-# do API Gateway (oficina-lambda-auth), que é a porta de entrada oficial da API - o CI/CD
-# grava o endereço deste Load Balancer no SSM (/oficina/<ambiente>/api/lb_url) para o
-# Terraform do gateway saber para onde rotear.
-# Atenção ao destruir a infra: o Load Balancer é criado pelo Kubernetes, por fora do
-# Terraform - apague o Service antes do "terraform destroy" do cluster (ver
-# oficina-infra-k8s/README.md).
+# NLB INTERNO (sem IP público): a única porta de entrada da API é o API Gateway
+# (oficina-lambda-auth), que chega aqui por um VPC Link - tráfego privado dentro da VPC.
+# Assim ninguém contorna o Lambda authorizer chamando o Load Balancer direto, e o
+# cliente só fala com a API por HTTPS (no gateway).
+#
+# O CI/CD grava o hostname deste NLB no SSM (/oficina/<ambiente>/api/nlb_hostname); o
+# Terraform do gateway usa esse valor para achar o listener e montar a integração.
+# Atenção ao destruir a infra: o NLB é criado pelo Kubernetes, por fora do Terraform -
+# apague o Service antes do "terraform destroy" do cluster (ver oficina-infra-k8s).
 apiVersion: v1
 kind: Service
 metadata:
   name: oficina-api
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    service.beta.kubernetes.io/aws-load-balancer-internal: "true"
 spec:
   type: LoadBalancer
   selector:

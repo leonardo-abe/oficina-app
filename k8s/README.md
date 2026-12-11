@@ -10,7 +10,7 @@ k8s/
 ├── base/                 # comum aos dois ambientes (sem namespace fixo)
 │   ├── configmap.yaml    # variáveis não sensíveis + Datadog (DD_SERVICE, logs JSON)
 │   ├── deployment.yaml   # API com ddtrace-run (APM), probes em /health
-│   ├── service.yaml      # LoadBalancer - destino do API Gateway
+│   ├── service.yaml      # NLB interno - só o API Gateway (VPC Link) chega nele
 │   └── hpa.yaml          # autoscaling por CPU (70%)
 ├── overlays/
 │   ├── homolog/          # namespace oficina-homolog, 1-3 réplicas, DD_ENV=homolog
@@ -37,8 +37,12 @@ cada push em `develop` ou `main`:
 3. Roda o Job de migration e espera completar.
 4. Aplica o overlay com a imagem do commit (`kustomize edit set image`), espera o
    rollout e faz um smoke test em `/health`.
-5. Grava o endereço do Load Balancer em `/oficina/<ambiente>/api/lb_url` - é para lá
-   que o API Gateway roteia.
+5. Grava o hostname do NLB interno em `/oficina/<ambiente>/api/nlb_hostname` - o VPC
+   Link do API Gateway (oficina-lambda-auth) aponta para ele. O NLB não tem endereço
+   público: o único caminho de fora para a API é o API Gateway.
+
+> Antes de destruir o cluster, apague os Services para o NLB não ficar órfão na VPC:
+> `kubectl delete svc oficina-api -n oficina-prod` e o mesmo com `-n oficina-homolog`.
 
 ## Deploy manual (diagnóstico)
 
@@ -77,5 +81,5 @@ container, traces e logs ao mesmo serviço e ambiente no Datadog.
 
 ```bash
 kubectl get hpa -n oficina-prod -w
-# em outro terminal, gere carga (ex.: hey/k6) contra o API Gateway ou o Load Balancer
+# em outro terminal, gere carga (ex.: hey/k6) contra a URL do API Gateway
 ```

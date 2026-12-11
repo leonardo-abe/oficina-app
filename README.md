@@ -40,10 +40,10 @@ O que mudou em relação à Fase 2 está em [Evolução da Fase 2 para a Fase 3]
 flowchart LR
     Cliente(["Cliente / Funcionário"]) -->|HTTPS| APIGW["API Gateway\n(oficina-lambda-auth)"]
     APIGW -->|"POST /auth (CPF)"| LambdaAuth["λ auth-cpf"]
-    APIGW -->|"demais rotas\n(token validado pelo λ authorizer)"| LB
+    APIGW -->|"demais rotas via VPC Link\n(token validado pelo λ authorizer)"| LB
 
     subgraph EKS["Cluster EKS (oficina-infra-k8s)"]
-        LB["Service LoadBalancer"] --> Pods
+        LB["NLB interno\n(Service LoadBalancer)"] --> Pods
         subgraph NS["namespace oficina-prod / oficina-homolog"]
             Job["Job oficina-migrate\n(alembic + seed)"]
             Pods["Deployment oficina-api\nFastAPI + ddtrace\nHPA 2-10 (prod)"]
@@ -213,7 +213,7 @@ flowchart LR
   para `main` (deploy em produção).
 - O job `deploy` lê do SSM o cluster e o banco do ambiente, cria Secret/ConfigMap, roda a
   migration, aplica o overlay Kustomize com a imagem do commit, faz smoke test e publica
-  o endereço do Load Balancer — detalhes em [k8s/README.md](k8s/README.md).
+  o hostname do NLB interno — detalhes em [k8s/README.md](k8s/README.md).
 
 O job `deploy` só roda com a variável de repositório `DEPLOY_HABILITADO=true`
 (Settings → Secrets and variables → Actions → Variables) — desligue enquanto o cluster e
@@ -237,7 +237,8 @@ Parameter Store**.
 | `/oficina/eks/cluster_name` | oficina-infra-k8s | este repositório |
 | `/oficina/<ambiente>/db/{host,port,name,username,password}` | oficina-infra-db | este repositório, oficina-lambda-auth |
 | `/oficina/<ambiente>/sns/topic_arn` | oficina-lambda-auth | este repositório (opcional — sem ele, notificação em log) |
-| `/oficina/<ambiente>/api/lb_url` | este repositório | oficina-lambda-auth (destino do API Gateway) |
+| `/oficina/<ambiente>/api/nlb_hostname` | este repositório | oficina-lambda-auth (destino do VPC Link do API Gateway) |
+| `/oficina/<ambiente>/api/gateway_url` | oficina-lambda-auth | este repositório (exibido no resumo do deploy) |
 
 Ordem para subir do zero: `oficina-infra-db` e `oficina-infra-k8s` → `oficina-app` →
 `oficina-lambda-auth`.
@@ -250,7 +251,7 @@ Ordem para subir do zero: `oficina-infra-db` e `oficina-infra-k8s` → `oficina-
 | Postgres em container dentro do cluster | PostgreSQL gerenciado (RDS), um por ambiente |
 | Um ambiente (`main`) | Homologação (`develop`) e produção (`main`) |
 | Cliente provava posse da OS com `?documento=` em rota pública | Cliente autentica por CPF na Function serverless e usa JWT |
-| Acesso direto ao Load Balancer | API Gateway na frente, com Lambda authorizer |
+| Load Balancer público | NLB interno, acessível só pelo API Gateway (VPC Link), com Lambda authorizer |
 | Notificação por SMTP direto da API | Evento no SNS, entregue por Function serverless |
 | Logs em texto, sem métricas | Datadog: APM, logs JSON correlacionados, métricas de negócio, dashboards e alertas |
 | Só os timestamps de execução da OS | Histórico de todas as transições (tempo por etapa) |

@@ -233,7 +233,7 @@ jobs:
           kubectl port-forward svc/oficina-api 8000:80 -n "$NAMESPACE" &
           PF_PID=$!
           sleep 5
-          curl -sf http://localhost:8000/health
+          curl -sf localhost:8000/health
           kill $PF_PID
 
       - name: Publicar endereço do Load Balancer (SSM) e resumo
@@ -252,14 +252,22 @@ jobs:
             exit 0
           fi
 
-          # destino do API Gateway (oficina-lambda-auth lê este parâmetro no Terraform).
-          aws ssm put-parameter --name "/oficina/${AMBIENTE}/api/lb_url" \
-            --value "http://${HOST}" --type String --overwrite > /dev/null
-          echo "url=http://${HOST}/docs" >> "$GITHUB_OUTPUT"
+          # NLB interno - destino do VPC Link do API Gateway (o Terraform do
+          # oficina-lambda-auth acha o listener a partir deste hostname).
+          aws ssm put-parameter --name "/oficina/${AMBIENTE}/api/nlb_hostname" \
+            --value "$HOST" --type String --overwrite > /dev/null
+
+          # URL pública do ambiente = API Gateway (se o oficina-lambda-auth já subiu).
+          if GATEWAY="$(aws ssm get-parameter --name "/oficina/${AMBIENTE}/api/gateway_url" \
+                --query Parameter.Value --output text 2>/dev/null)"; then
+            echo "url=${GATEWAY}/docs" >> "$GITHUB_OUTPUT"
+          else
+            GATEWAY="(API Gateway ainda não provisionado - rode o deploy do oficina-lambda-auth)"
+          fi
 
           {
             echo "## 🚀 Deploy em ${AMBIENTE}"
             echo "- Imagem: \`${IMAGE}:${GITHUB_SHA}\`"
-            echo "- Load Balancer (acesso interno/diagnóstico): http://${HOST}/docs"
-            echo "- Entrada oficial dos clientes: API Gateway (ver oficina-lambda-auth)"
+            echo "- API (via API Gateway): ${GATEWAY}"
+            echo "- NLB interno (só acessível pela VPC): \`${HOST}\`"
           } >> "$GITHUB_STEP_SUMMARY"
