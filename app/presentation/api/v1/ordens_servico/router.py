@@ -22,8 +22,8 @@ router = APIRouter(prefix="/api/v1/ordens-servico", tags=["ordens-servico"])
 # liberada a qualquer perfil autenticado.
 #
 # Rotas do cliente final (minhas OS, status, aprovar/reprovar orçamento) exigem o JWT
-# de cliente, obtido autenticando por CPF na Function serverless (POST /auth no API
-# Gateway). O cliente só enxerga as próprias OS - o id dele vem do token.
+# de cliente, obtido autenticando por CPF na Function serverless (POST /auth/cliente no
+# API Gateway). O cliente só enxerga as próprias OS - o id dele vem do token.
 _admin_atendente = Depends(require_roles(Perfil.ADMIN, Perfil.ATENDENTE))
 _admin_mecanico = Depends(require_roles(Perfil.ADMIN, Perfil.MECANICO))
 _qualquer_perfil = Depends(require_roles(Perfil.ADMIN, Perfil.ATENDENTE, Perfil.MECANICO))

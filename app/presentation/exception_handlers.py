@@ -20,7 +20,6 @@ from app.domain.peca.exceptions import (
 )
 from app.domain.servico.exceptions import ServicoNaoEncontradoError
 from app.domain.usuario.exceptions import (
-    CredenciaisInvalidasError,
     EmailJaCadastradoError,
     TokenInvalidoError,
 )
@@ -123,15 +122,6 @@ def registrar_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: TransicaoStatusInvalidaError
     ) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
-
-    @app.exception_handler(CredenciaisInvalidasError)
-    async def _credenciais_invalidas(
-        request: Request, exc: CredenciaisInvalidasError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content={"detail": "E-mail ou senha inválidos."},
-        )
 
     @app.exception_handler(EmailJaCadastradoError)
     async def _email_ja_cadastrado(request: Request, exc: EmailJaCadastradoError) -> JSONResponse:
