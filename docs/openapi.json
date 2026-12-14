@@ -2,43 +2,157 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Oficina Mecânica API",
+    "description": "Todos os tokens são emitidos pelas Functions serverless de autenticação (tag **autenticação (serverless)**); esta API só os valida. Obtenha um token, clique em **Authorize** e cole o `access_token`.",
     "version": "0.1.0"
   },
   "paths": {
-    "/api/v1/auth/login": {
+    "/auth/cliente": {
       "post": {
         "tags": [
-          "auth"
+          "autenticação (serverless)"
         ],
-        "summary": "Login",
-        "operationId": "login_api_v1_auth_login_post",
+        "summary": "Login do cliente por CPF",
+        "description": "Atendida pela Function **auth-cpf** (AWS Lambda), não por esta API. Valida o CPF, confere se o cliente existe e está ativo e devolve um JWT com `perfil=CLIENTE`, aceito nas rotas da área do cliente (`/minhas`, status e decisão do orçamento). CPF inexistente e cliente inativo recebem o mesmo 401.",
+        "security": [],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LoginRequestSchema"
+                "type": "object",
+                "required": [
+                  "cpf"
+                ],
+                "properties": {
+                  "cpf": {
+                    "type": "string",
+                    "description": "Com ou sem pontuação"
+                  }
+                }
+              },
+              "example": {
+                "cpf": "529.982.247-25"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Token emitido",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokenResponseSchema"
+                  "$ref": "#/components/schemas/TokenServerless"
                 }
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "400": {
+            "description": "CPF inválido ou corpo malformado",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErroServerless"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Credenciais não autorizadas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErroServerless"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Banco de dados indisponível",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErroServerless"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/funcionario": {
+      "post": {
+        "tags": [
+          "autenticação (serverless)"
+        ],
+        "summary": "Login do funcionário por e-mail e senha",
+        "description": "Atendida pela Function **auth-funcionario** (AWS Lambda), não por esta API. Confere e-mail e senha do funcionário cadastrado em `POST /api/v1/usuarios` e devolve um JWT com o perfil dele (ADMIN, ATENDENTE ou MECANICO). E-mail inexistente, funcionário inativo e senha errada recebem o mesmo 401.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "senha"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "senha": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                }
+              },
+              "example": {
+                "email": "admin@oficina.com.br",
+                "senha": "<senha>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token emitido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenServerless"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo malformado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErroServerless"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Credenciais não autorizadas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErroServerless"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Banco de dados indisponível",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErroServerless"
                 }
               }
             }
@@ -2221,26 +2335,6 @@
         ],
         "title": "ItemServicoSchema"
       },
-      "LoginRequestSchema": {
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "title": "Email"
-          },
-          "senha": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Senha"
-          }
-        },
-        "type": "object",
-        "required": [
-          "email",
-          "senha"
-        ],
-        "title": "LoginRequestSchema"
-      },
       "OrcamentoSchema": {
         "properties": {
           "total_servicos": {
@@ -2695,24 +2789,6 @@
         ],
         "title": "TempoMedioStatusSchema"
       },
-      "TokenResponseSchema": {
-        "properties": {
-          "access_token": {
-            "type": "string",
-            "title": "Access Token"
-          },
-          "token_type": {
-            "type": "string",
-            "title": "Token Type",
-            "default": "bearer"
-          }
-        },
-        "type": "object",
-        "required": [
-          "access_token"
-        ],
-        "title": "TokenResponseSchema"
-      },
       "TransicaoStatusSchema": {
         "properties": {
           "status_anterior": {
@@ -2967,6 +3043,37 @@
           "ano"
         ],
         "title": "VeiculoUpdateSchema"
+      },
+      "TokenServerless": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "description": "JWT para o cabeçalho Authorization"
+          },
+          "token_type": {
+            "type": "string",
+            "example": "bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Validade em segundos",
+            "example": 3600
+          }
+        }
+      },
+      "ErroServerless": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          }
+        }
       }
     },
     "securitySchemes": {
