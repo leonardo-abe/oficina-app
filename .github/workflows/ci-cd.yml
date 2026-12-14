@@ -230,7 +230,8 @@ jobs:
       - name: Atualizar Deployment, Service e HPA da API
         run: |
           cd "k8s/overlays/${AMBIENTE}"
-          kustomize edit set image "oficina-api=${IMAGE}:${GITHUB_SHA}"
+          # o nome a substituir é o que a base já produz (ghcr.io/...), não "oficina-api"
+          kustomize edit set image "${IMAGE}=${IMAGE}:${GITHUB_SHA}"
           kubectl apply -k .
           kubectl rollout status deployment/oficina-api -n "$NAMESPACE" --timeout=300s
 

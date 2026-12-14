@@ -58,7 +58,7 @@ kubectl apply -f overlays/$AMBIENTE/namespace.yaml
 kubectl kustomize overlays/$AMBIENTE | yq 'select(.kind == "ConfigMap")' | kubectl apply -f -
 sed "s|:local|:$TAG|" jobs/migrate-job.yaml | kubectl apply -n $NAMESPACE -f -
 kubectl wait --for=condition=complete job/oficina-migrate -n $NAMESPACE --timeout=180s
-(cd overlays/$AMBIENTE && kustomize edit set image oficina-api=ghcr.io/leonardo-abe/oficina-app:$TAG)
+(cd overlays/$AMBIENTE && kustomize edit set image ghcr.io/leonardo-abe/oficina-app=ghcr.io/leonardo-abe/oficina-app:$TAG)
 kubectl apply -k overlays/$AMBIENTE
 ```
 
