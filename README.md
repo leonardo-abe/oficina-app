@@ -380,7 +380,9 @@ roda a migration, aplica o overlay Kustomize com a imagem do commit, faz um smok
 publica o hostname do NLB interno. Os detalhes estão em [k8s/README.md](k8s/README.md).
 Ele só roda com a variável de repositório `DEPLOY_HABILITADO=true` (Settings → Secrets
 and variables → Actions → Variables); desligue enquanto o cluster e os bancos não
-existirem, por exemplo entre sessões do AWS Academy.
+existirem, por exemplo entre sessões do AWS Academy. Para refazer o deploy sem um commit
+novo (por exemplo, depois de recriar o cluster), use Actions → CI/CD → **Run workflow** na
+branch do ambiente.
 
 ### Secrets deste repositório
 
@@ -419,7 +421,9 @@ pipeline do repositório correspondente:
    publica a API e grava o hostname do NLB.
 4. **[oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth)**: cria o
    API Gateway apontando para o NLB, as Functions e o tópico SNS.
-5. Rode o deploy da app mais uma vez para ela passar a publicar no SNS.
+5. Rode o deploy da app mais uma vez (Actions → CI/CD → Run workflow) para ela passar a
+   publicar no SNS.
+6. Rode o apply do oficina-infra-k8s de novo para criar o Synthetic test de `/health`.
 
 As instruções detalhadas de cada etapa estão no README de cada repositório.
 
