@@ -12,7 +12,7 @@ cada um com sua própria pipeline de CI/CD, e este (`oficina-app`) é o ponto de
 | Repositório | Responsabilidade |
 |---|---|
 | **[oficina-app](https://github.com/leonardo-abe/oficina-app)** (este) | API FastAPI, imagem Docker, manifestos Kubernetes e deploy da aplicação no EKS |
-| [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth) | API Gateway e Functions serverless: autenticação por CPF, Lambda authorizer e notificação do cliente (SNS) |
+| [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth) | API Gateway e Functions serverless: login do cliente por CPF, login do funcionário, Lambda authorizer e notificação do cliente (SNS) |
 | [oficina-infra-k8s](https://github.com/leonardo-abe/oficina-infra-k8s) | Cluster EKS, metrics-server, Datadog Agent, dashboards e monitores (Terraform) |
 | [oficina-infra-db](https://github.com/leonardo-abe/oficina-infra-db) | Bancos PostgreSQL gerenciados (RDS) de homologação e produção (Terraform) |
 
@@ -109,6 +109,10 @@ Pontos principais:
 - **Notificação assíncrona**: a API publica o evento no SNS e não espera o envio. Uma falha
   na notificação não desfaz a mudança de status; vira log e métrica.
 
+O diagrama de componentes detalhado (rede, SSM, CI/CD e Datadog) está em
+[docs/arquitetura.md](docs/arquitetura.md#diagrama-de-componentes), e as decisões por trás
+de cada ponto acima estão nos [ADRs](docs/adr/README.md).
+
 ### Camadas da API (Clean Architecture)
 
 ```
@@ -156,6 +160,35 @@ sequenceDiagram
     API->>API: valida o token de novo e exige perfil CLIENTE
     API->>DB: OS do cliente do token
     API-->>C: 200 [ordens de serviço]
+```
+
+### Autenticação do funcionário
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor F as Funcionário
+    participant GW as API Gateway
+    participant LF as λ auth-funcionario
+    participant DB as RDS PostgreSQL
+    participant AZ as λ authorizer
+    participant API as oficina-api (EKS)
+
+    F->>GW: POST /auth/funcionario {"email", "senha"}
+    GW->>LF: invoca
+    LF->>DB: SELECT usuario WHERE email = :email
+    LF->>LF: confere a senha com bcrypt
+    alt não encontrado, inativo ou senha errada
+        LF-->>F: 401 "E-mail ou senha inválidos"
+    end
+    LF->>LF: gera JWT HS256 {sub: usuario_id, perfil: ADMIN/ATENDENTE/MECANICO, exp}
+    LF-->>F: 200 {"access_token": "..."}
+
+    F->>GW: POST /api/v1/clientes (Bearer token)
+    GW->>AZ: valida assinatura e expiração
+    GW->>API: encaminha pelo VPC Link
+    API->>API: valida o token e exige perfil ADMIN ou ATENDENTE
+    API-->>F: 201
 ```
 
 ### Abertura e andamento de uma OS
@@ -339,8 +372,9 @@ erDiagram
     }
 ```
 
-A justificativa completa e as alternativas descartadas estão em
-[docs/banco-de-dados.md](docs/banco-de-dados.md).
+A justificativa completa, a configuração do RDS, as regras garantidas pelo banco e as
+alternativas descartadas estão em [docs/banco-de-dados.md](docs/banco-de-dados.md) e na
+[RFC-002](docs/rfc/RFC-002-banco-de-dados.md).
 
 ## Observabilidade
 
@@ -492,11 +526,19 @@ alguma (ver `app/shared/settings.py`). Destaques:
 ## Documentação da API
 
 - **Swagger UI**: `/docs` em qualquer ambiente (local: http://localhost:8000/docs).
-- **Collection para o Postman**: [`docs/openapi.json`](docs/openapi.json), gerado do código
-  (`app.openapi()`). No Postman, use **File → Import**, selecione o arquivo e ajuste a
-  variável `baseUrl` para a URL do API Gateway do ambiente (impressa no resumo do job
-  `deploy` do [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions))
-  ou para `http://localhost:8000`.
+- **Collection do Postman com o fluxo completo**:
+  [`docs/postman/oficina-fluxo-completo.postman_collection.json`](docs/postman/oficina-fluxo-completo.postman_collection.json).
+  Faz, em ordem, o login do funcionário, os cadastros, o login do cliente pelo CPF, a
+  abertura e o andamento da OS, a área do cliente e os relatórios, com testes em cada
+  passo e os casos de recusa (senha errada, CPF inválido, rota sem token, token de cliente
+  em rota de funcionário). No Postman, use **File → Import**, preencha as variáveis
+  `baseUrl` (URL do API Gateway, impressa no resumo do job `deploy` do
+  [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions)) e
+  `adminSenha`, e rode com **Run collection**. O CPF e a placa são gerados a cada
+  execução.
+- **Especificação OpenAPI**: [`docs/openapi.json`](docs/openapi.json), gerada do código
+  (`app.openapi()`), com todas as rotas, inclusive as de login serverless. Também pode ser
+  importada no Postman.
 
 ## Testes e qualidade
 
@@ -525,8 +567,12 @@ analisa cada Pull Request.
 
 | Documento | Conteúdo |
 |---|---|
-| [docs/arquitetura.md](docs/arquitetura.md) | Camadas, padrões e decisões da API |
-| [docs/banco-de-dados.md](docs/banco-de-dados.md) | Escolha do banco e alternativas descartadas |
+| [docs/arquitetura.md](docs/arquitetura.md) | Diagrama de componentes (nuvem, APIs, banco e monitoramento), diagramas de sequência (autenticação do cliente e do funcionário, abertura de OS), camadas e padrões da API |
+| [docs/banco-de-dados.md](docs/banco-de-dados.md) | Justificativa do banco, configuração do RDS, diagrama ER, tabelas, relacionamentos e regras |
+| [RFC-001](docs/rfc/RFC-001-nuvem-aws.md) | Provedor de nuvem e modelo de execução |
+| [RFC-002](docs/rfc/RFC-002-banco-de-dados.md) | Banco de dados gerenciado |
+| [RFC-003](docs/rfc/RFC-003-autenticacao.md) | Estratégia de autenticação e autorização |
+| [ADRs](docs/adr/README.md) | 10 decisões de arquitetura (gateway único, login serverless, manifestos na app, ambientes, NLB interno, SNS, HPA, Datadog, NAT, SSM) |
 | [docs/linguagem-ubiqua.md](docs/linguagem-ubiqua.md) | Vocabulário do domínio |
 | [docs/relatorio-vulnerabilidades.md](docs/relatorio-vulnerabilidades.md) | Análise de segurança |
 | [k8s/README.md](k8s/README.md) | Manifestos Kubernetes e deploy |
