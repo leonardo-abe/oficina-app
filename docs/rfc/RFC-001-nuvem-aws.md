@@ -30,7 +30,7 @@ Usar a **AWS**, na conta do **AWS Academy Learner Lab**, com:
 | Functions serverless | AWS Lambda (Python 3.13) |
 | Kubernetes gerenciado | Amazon EKS (2 a 4 nós `t3.medium`) |
 | Banco gerenciado | Amazon RDS for PostgreSQL 16 |
-| Mensageria da notificação | Amazon SNS (e SES para o e-mail) |
+| Mensageria da notificação | Amazon SNS: tópico de eventos das OS e tópico de e-mail (o AWS Academy bloqueia o SES; numa conta com SES, o envio vai direto ao cliente) |
 | Configuração compartilhada entre repositórios | SSM Parameter Store |
 | State do Terraform | Bucket S3, criado pelo próprio pipeline |
 | Registro de imagens | GitHub Container Registry (GHCR) |

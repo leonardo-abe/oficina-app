@@ -532,8 +532,10 @@ alguma (ver `app/shared/settings.py`). Destaques:
   abertura e o andamento da OS, a área do cliente e os relatórios, com testes em cada
   passo e os casos de recusa (senha errada, CPF inválido, rota sem token, token de cliente
   em rota de funcionário). No Postman, use **File → Import**, preencha as variáveis
-  `baseUrl` (URL do API Gateway, impressa no resumo do job `deploy` do
-  [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions)) e
+  `baseUrl` (URL do API Gateway: aparece no resumo do job `deploy` do
+  [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions) e no
+  parâmetro SSM `/oficina/<ambiente>/api/gateway_url`; muda a cada vez que o ambiente é
+  recriado no AWS Academy, por isso não vem fixa na collection) e
   `adminSenha`, e rode com **Run collection**. O CPF e a placa são gerados a cada
   execução.
 - **Especificação OpenAPI**: [`docs/openapi.json`](docs/openapi.json), gerada do código
