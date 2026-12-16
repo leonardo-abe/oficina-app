@@ -4,7 +4,7 @@ from app.domain.ordem_servico.value_objects import StatusOS
 
 # Nomes das métricas = contrato com os dashboards/monitores declarados em Terraform
 # (oficina-infra-k8s/observabilidade). Renomear aqui exige renomear lá.
-METRICA_OS_CRIADAS = "oficina.os.criadas"
+METRICA_OS_ABERTAS = "oficina.os.abertas"
 METRICA_OS_TRANSICOES = "oficina.os.transicoes"
 METRICA_OS_TEMPO_NO_STATUS = "oficina.os.tempo_no_status"
 METRICA_OS_FALHAS = "oficina.os.falhas"
@@ -23,7 +23,10 @@ class DatadogMetricasOrdemServico:
         self._statsd = cliente or DogStatsd()
 
     def registrar_criacao(self) -> None:
-        self._statsd.increment(METRICA_OS_CRIADAS)
+        # distribution com valor 1 (não increment): o Datadog conta cada OS exatamente
+        # (count:oficina.os.abertas), sem a conversão de taxa por segundo do contador
+        # DogStatsD, que deixava o painel de volume de OS com valores fracionados.
+        self._statsd.distribution(METRICA_OS_ABERTAS, 1)
 
     def registrar_transicao(
         self,

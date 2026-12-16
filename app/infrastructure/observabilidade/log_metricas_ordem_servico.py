@@ -13,7 +13,7 @@ class LogMetricasOrdemServico:
     """
 
     def registrar_criacao(self) -> None:
-        logger.debug("metrica", extra={"metrica": "oficina.os.criadas"})
+        logger.debug("metrica", extra={"metrica": "oficina.os.abertas"})
 
     def registrar_transicao(
         self,
