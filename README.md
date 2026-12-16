@@ -12,7 +12,7 @@ cada um com sua própria pipeline de CI/CD, e este (`oficina-app`) é o ponto de
 | Repositório | Responsabilidade |
 |---|---|
 | **[oficina-app](https://github.com/leonardo-abe/oficina-app)** (este) | API FastAPI, imagem Docker, manifestos Kubernetes e deploy da aplicação no EKS |
-| [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth) | API Gateway e Functions serverless: autenticação por CPF, Lambda authorizer e notificação do cliente (SNS) |
+| [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth) | API Gateway e Functions serverless: login do cliente por CPF, login do funcionário, Lambda authorizer e notificação do cliente (SNS) |
 | [oficina-infra-k8s](https://github.com/leonardo-abe/oficina-infra-k8s) | Cluster EKS, metrics-server, Datadog Agent, dashboards e monitores (Terraform) |
 | [oficina-infra-db](https://github.com/leonardo-abe/oficina-infra-db) | Bancos PostgreSQL gerenciados (RDS) de homologação e produção (Terraform) |
 
@@ -47,8 +47,8 @@ cliente visibilidade do andamento do serviço. O sistema resolve isso com:
   transição e relatório de tempo médio por etapa.
 - **Área do cliente**: o cliente se autentica pelo CPF numa Function serverless e, com o
   token recebido, consulta as próprias OS e aprova ou reprova orçamentos.
-- **Área administrativa**: login de funcionário com JWT e controle de acesso por perfil
-  (`ADMIN`, `ATENDENTE`, `MECANICO`).
+- **Área administrativa**: o funcionário se autentica por e-mail e senha, também numa
+  Function serverless, com controle de acesso por perfil (`ADMIN`, `ATENDENTE`, `MECANICO`).
 - Notificação do cliente a cada mudança de status, via SNS e Function serverless.
 - Monitoramento no **Datadog**: latência, consumo do cluster, healthcheck, logs
   estruturados, métricas de negócio, dashboards e alertas.
@@ -64,11 +64,13 @@ flowchart LR
         APIGW["API Gateway\n(HTTP API)"]
         Authorizer["λ authorizer\n(valida JWT)"]
         LambdaAuth["λ auth-cpf"]
+        LambdaAuthF["λ auth-funcionario"]
         SNS["SNS\noficina-notificacoes"]
         LambdaNotif["λ notificacao"]
     end
 
-    APIGW -->|"POST /auth (CPF)"| LambdaAuth
+    APIGW -->|"POST /auth/cliente (CPF)"| LambdaAuth
+    APIGW -->|"POST /auth/funcionario\n(e-mail e senha)"| LambdaAuthF
     APIGW -.->|"valida o token\nde cada rota /api"| Authorizer
     APIGW -->|"VPC Link"| NLB
 
@@ -89,6 +91,7 @@ flowchart LR
     Pods -->|"SQLAlchemy async"| RDS
     Job --> RDS
     LambdaAuth -->|"cliente existe\ne está ativo?"| RDS
+    LambdaAuthF -->|"confere a senha\n(bcrypt)"| RDS
     Pods -->|"evento de status"| SNS --> LambdaNotif -->|e-mail| Cliente
     Pods -->|"traces, métricas, logs"| DDAgent --> Datadog[("Datadog")]
     LAMBDA -.->|"logs e métricas"| Datadog
@@ -98,13 +101,17 @@ Pontos principais:
 
 - **Um único ponto de entrada**: o API Gateway. A API roda atrás de um NLB **interno**,
   sem endereço público; o gateway chega nele por VPC Link.
-- **Autenticação serverless**: o token do cliente é emitido pela Function `auth-cpf`. Todo
-  token (de cliente ou de funcionário) é validado no gateway pelo Lambda authorizer e de
-  novo na API.
+- **Autenticação 100% serverless**: todo token é emitido por uma Function, `auth-cpf`
+  para o cliente e `auth-funcionario` para o funcionário. A API não emite tokens; ela os
+  valida, depois do Lambda authorizer no gateway.
 - **Homologação e produção** no mesmo cluster, isoladas por namespace, cada uma com seu
   próprio banco RDS.
 - **Notificação assíncrona**: a API publica o evento no SNS e não espera o envio. Uma falha
   na notificação não desfaz a mudança de status; vira log e métrica.
+
+O diagrama de componentes detalhado (rede, SSM, CI/CD e Datadog) está em
+[docs/arquitetura.md](docs/arquitetura.md#diagrama-de-componentes), e as decisões por trás
+de cada ponto acima estão nos [ADRs](docs/adr/README.md).
 
 ### Camadas da API (Clean Architecture)
 
@@ -133,7 +140,7 @@ sequenceDiagram
     participant AZ as λ authorizer
     participant API as oficina-api (EKS)
 
-    C->>GW: POST /auth {"cpf": "..."}
+    C->>GW: POST /auth/cliente {"cpf": "..."}
     GW->>LA: invoca
     LA->>LA: valida formato e dígitos do CPF
     alt CPF inválido
@@ -153,6 +160,35 @@ sequenceDiagram
     API->>API: valida o token de novo e exige perfil CLIENTE
     API->>DB: OS do cliente do token
     API-->>C: 200 [ordens de serviço]
+```
+
+### Autenticação do funcionário
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor F as Funcionário
+    participant GW as API Gateway
+    participant LF as λ auth-funcionario
+    participant DB as RDS PostgreSQL
+    participant AZ as λ authorizer
+    participant API as oficina-api (EKS)
+
+    F->>GW: POST /auth/funcionario {"email", "senha"}
+    GW->>LF: invoca
+    LF->>DB: SELECT usuario WHERE email = :email
+    LF->>LF: confere a senha com bcrypt
+    alt não encontrado, inativo ou senha errada
+        LF-->>F: 401 "E-mail ou senha inválidos"
+    end
+    LF->>LF: gera JWT HS256 {sub: usuario_id, perfil: ADMIN/ATENDENTE/MECANICO, exp}
+    LF-->>F: 200 {"access_token": "..."}
+
+    F->>GW: POST /api/v1/clientes (Bearer token)
+    GW->>AZ: valida assinatura e expiração
+    GW->>API: encaminha pelo VPC Link
+    API->>API: valida o token e exige perfil ADMIN ou ATENDENTE
+    API-->>F: 201
 ```
 
 ### Abertura e andamento de uma OS
@@ -220,14 +256,19 @@ Se o processamento da OS falha (erro interno ou regra de negócio violada), a AP
 | Serviços e peças | CRUD do catálogo, estoque com baixa e reposição atômicas, filtro por nome |
 | Ordens de Serviço | Criação com orçamento automático, máquina de estados, histórico de transições, notificação a cada mudança de status, listagem priorizada por urgência, relatórios de tempo médio de execução e por status |
 | Área do cliente | `GET /ordens-servico/minhas`, `GET /ordens-servico/{id}/status` (com linha do tempo), aprovar e reprovar orçamento |
-| Usuários | Login de funcionário com JWT e acesso por perfil |
+| Usuários | Cadastro de funcionários (senha com hash bcrypt) e acesso por perfil; o login é feito pela Function `auth-funcionario` |
 
 ## Autenticação e autorização
 
 | Quem | Como obtém o token | Onde o token vale |
 |---|---|---|
-| Cliente | `POST /auth` no API Gateway com o CPF. A Function valida o CPF, confere se o cliente existe e está ativo e devolve um JWT com `perfil=CLIENTE` | Rotas da área do cliente |
-| Funcionário | `POST /api/v1/auth/login` com e-mail e senha | Rotas administrativas, conforme o perfil |
+| Cliente | `POST /auth/cliente` no API Gateway com o CPF. A Function `auth-cpf` valida o CPF, confere se o cliente existe e está ativo e devolve um JWT com `perfil=CLIENTE` | Rotas da área do cliente |
+| Funcionário | `POST /auth/funcionario` no API Gateway com e-mail e senha. A Function `auth-funcionario` confere a senha (bcrypt) do funcionário ativo e devolve um JWT com o perfil dele | Rotas administrativas, conforme o perfil |
+
+As duas rotas de login aparecem no Swagger (`/docs`), na seção **autenticação
+(serverless)**. Aberto pelo endereço do API Gateway, o "Try it out" chama a Function de
+verdade. Os funcionários são cadastrados pela API (`POST /api/v1/usuarios`, só `ADMIN`),
+que grava o hash da senha; a Function só lê.
 
 Os dois tokens usam o mesmo segredo (`JWT_SECRET_KEY`, igual na API e nas Functions) e
 são validados duas vezes:
@@ -331,8 +372,9 @@ erDiagram
     }
 ```
 
-A justificativa completa e as alternativas descartadas estão em
-[docs/banco-de-dados.md](docs/banco-de-dados.md).
+A justificativa completa, a configuração do RDS, as regras garantidas pelo banco e as
+alternativas descartadas estão em [docs/banco-de-dados.md](docs/banco-de-dados.md) e na
+[RFC-002](docs/rfc/RFC-002-banco-de-dados.md).
 
 ## Observabilidade
 
@@ -380,7 +422,9 @@ roda a migration, aplica o overlay Kustomize com a imagem do commit, faz um smok
 publica o hostname do NLB interno. Os detalhes estão em [k8s/README.md](k8s/README.md).
 Ele só roda com a variável de repositório `DEPLOY_HABILITADO=true` (Settings → Secrets
 and variables → Actions → Variables); desligue enquanto o cluster e os bancos não
-existirem, por exemplo entre sessões do AWS Academy.
+existirem, por exemplo entre sessões do AWS Academy. Para refazer o deploy sem um commit
+novo (por exemplo, depois de recriar o cluster), use Actions → CI/CD → **Run workflow** na
+branch do ambiente.
 
 ### Secrets deste repositório
 
@@ -419,7 +463,9 @@ pipeline do repositório correspondente:
    publica a API e grava o hostname do NLB.
 4. **[oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth)**: cria o
    API Gateway apontando para o NLB, as Functions e o tópico SNS.
-5. Rode o deploy da app mais uma vez para ela passar a publicar no SNS.
+5. Rode o deploy da app mais uma vez (Actions → CI/CD → Run workflow) para ela passar a
+   publicar no SNS.
+6. Rode o apply do oficina-infra-k8s de novo para criar o Synthetic test de `/health`.
 
 As instruções detalhadas de cada etapa estão no README de cada repositório.
 
@@ -448,8 +494,8 @@ métricas para o log, e `DD_TRACE_ENABLED=false` (no `docker-compose.yml`) evita
 `ddtrace-run` tente enviar traces. Rodando sem Docker, o `uvicorn` sobe sem `ddtrace-run`
 e não há tracing.
 
-O `seed_usuarios` cria um usuário por perfil (idempotente). Use-os em
-`POST /api/v1/auth/login`:
+O `seed_usuarios` cria um usuário por perfil (idempotente). Na AWS, use-os em
+`POST /auth/funcionario` no API Gateway:
 
 | Perfil | E-mail (`.env.example`) | Senha (`.env.example`) |
 |---|---|---|
@@ -457,11 +503,13 @@ O `seed_usuarios` cria um usuário por perfil (idempotente). Use-os em
 | `ATENDENTE` | `atendente@oficina.com.br` | `atendente123` |
 | `MECANICO` | `mecanico@oficina.com.br` | `mecanico123` |
 
-Para testar localmente as rotas do cliente sem a Function de CPF, gere um token de
-cliente com o mesmo segredo do `.env`:
+Localmente não há API Gateway nem Functions de login. Para usar as rotas protegidas,
+gere um token no mesmo formato, assinado com o `JWT_SECRET_KEY` do `.env`, e cole em
+**Authorize** no Swagger:
 
 ```bash
-uv run python -c "import jwt,datetime as d;from app.shared.settings import settings as s;print(jwt.encode({'sub':'1','perfil':'CLIENTE','exp':d.datetime.now(d.UTC)+d.timedelta(hours=1)},s.jwt_secret_key,'HS256'))"
+uv run python -m scripts.gerar_token --perfil ADMIN --id 1     # funcionário
+uv run python -m scripts.gerar_token --perfil CLIENTE --id 1   # cliente (id do cliente)
 ```
 
 ### Configuração do `.env`
@@ -478,11 +526,19 @@ alguma (ver `app/shared/settings.py`). Destaques:
 ## Documentação da API
 
 - **Swagger UI**: `/docs` em qualquer ambiente (local: http://localhost:8000/docs).
-- **Collection para o Postman**: [`docs/openapi.json`](docs/openapi.json), gerado do código
-  (`app.openapi()`). No Postman, use **File → Import**, selecione o arquivo e ajuste a
-  variável `baseUrl` para a URL do API Gateway do ambiente (impressa no resumo do job
-  `deploy` do [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions))
-  ou para `http://localhost:8000`.
+- **Collection do Postman com o fluxo completo**:
+  [`docs/postman/oficina-fluxo-completo.postman_collection.json`](docs/postman/oficina-fluxo-completo.postman_collection.json).
+  Faz, em ordem, o login do funcionário, os cadastros, o login do cliente pelo CPF, a
+  abertura e o andamento da OS, a área do cliente e os relatórios, com testes em cada
+  passo e os casos de recusa (senha errada, CPF inválido, rota sem token, token de cliente
+  em rota de funcionário). No Postman, use **File → Import**, preencha as variáveis
+  `baseUrl` (URL do API Gateway, impressa no resumo do job `deploy` do
+  [oficina-lambda-auth](https://github.com/leonardo-abe/oficina-lambda-auth/actions)) e
+  `adminSenha`, e rode com **Run collection**. O CPF e a placa são gerados a cada
+  execução.
+- **Especificação OpenAPI**: [`docs/openapi.json`](docs/openapi.json), gerada do código
+  (`app.openapi()`), com todas as rotas, inclusive as de login serverless. Também pode ser
+  importada no Postman.
 
 ## Testes e qualidade
 
@@ -493,7 +549,7 @@ uv run pytest                                     # unitários + integração
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Rodada mais recente: **350 testes**, cobertura total de **98%** (domínio e aplicação em
+Rodada mais recente: **346 testes**, cobertura total de **98%** (domínio e aplicação em
 100%). O CI exige no mínimo 90%.
 
 Segurança:
@@ -511,8 +567,12 @@ analisa cada Pull Request.
 
 | Documento | Conteúdo |
 |---|---|
-| [docs/arquitetura.md](docs/arquitetura.md) | Camadas, padrões e decisões da API |
-| [docs/banco-de-dados.md](docs/banco-de-dados.md) | Escolha do banco e alternativas descartadas |
+| [docs/arquitetura.md](docs/arquitetura.md) | Diagrama de componentes (nuvem, APIs, banco e monitoramento), diagramas de sequência (autenticação do cliente e do funcionário, abertura de OS), camadas e padrões da API |
+| [docs/banco-de-dados.md](docs/banco-de-dados.md) | Justificativa do banco, configuração do RDS, diagrama ER, tabelas, relacionamentos e regras |
+| [RFC-001](docs/rfc/RFC-001-nuvem-aws.md) | Provedor de nuvem e modelo de execução |
+| [RFC-002](docs/rfc/RFC-002-banco-de-dados.md) | Banco de dados gerenciado |
+| [RFC-003](docs/rfc/RFC-003-autenticacao.md) | Estratégia de autenticação e autorização |
+| [ADRs](docs/adr/README.md) | 10 decisões de arquitetura (gateway único, login serverless, manifestos na app, ambientes, NLB interno, SNS, HPA, Datadog, NAT, SSM) |
 | [docs/linguagem-ubiqua.md](docs/linguagem-ubiqua.md) | Vocabulário do domínio |
 | [docs/relatorio-vulnerabilidades.md](docs/relatorio-vulnerabilidades.md) | Análise de segurança |
 | [k8s/README.md](k8s/README.md) | Manifestos Kubernetes e deploy |

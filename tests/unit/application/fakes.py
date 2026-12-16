@@ -8,7 +8,6 @@ from app.domain.peca.entities import Peca
 from app.domain.peca.exceptions import PecaNaoEncontradaError
 from app.domain.servico.entities import Servico
 from app.domain.usuario.entities import Usuario
-from app.domain.usuario.value_objects import Perfil
 from app.domain.veiculo.entities import Veiculo
 
 
@@ -27,9 +26,7 @@ class FakeClienteRepository:
         return self._clientes.get(cliente_id)
 
     async def buscar_por_documento(self, documento: str) -> Cliente | None:
-        return next(
-            (c for c in self._clientes.values() if c.documento.valor == documento), None
-        )
+        return next((c for c in self._clientes.values() if c.documento.valor == documento), None)
 
     async def existe_com_documento(self, documento: str) -> bool:
         return any(cliente.documento.valor == documento for cliente in self._clientes.values())
@@ -130,9 +127,7 @@ class FakePecaRepository:
         peca = self._pecas.get(peca_id)
         return replace(peca) if peca is not None else None
 
-    async def listar(
-        self, nome: str | None = None, limit: int = 50, offset: int = 0
-    ) -> list[Peca]:
+    async def listar(self, nome: str | None = None, limit: int = 50, offset: int = 0) -> list[Peca]:
         pecas = list(self._pecas.values())
         if nome is not None:
             pecas = [p for p in pecas if nome.lower() in p.nome.lower()]
@@ -255,15 +250,6 @@ class FakePasswordHasher:
 
     def verify(self, senha: str, senha_hash: str) -> bool:
         return senha_hash == self.hash(senha)
-
-
-class FakeTokenProvider:
-    def __init__(self) -> None:
-        self.tokens_gerados: list[tuple[int, Perfil]] = []
-
-    def gerar_token(self, usuario_id: int, perfil: Perfil) -> str:
-        self.tokens_gerados.append((usuario_id, perfil))
-        return f"token-{usuario_id}-{perfil.value}"
 
 
 class FakeNotificadorOrcamento:

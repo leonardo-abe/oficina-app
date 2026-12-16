@@ -1,0 +1,445 @@
+{
+  "info": {
+    "name": "Oficina - fluxo completo (Fase 3)",
+    "description": "Fluxo de ponta a ponta pelo API Gateway: login do funcionário (Function auth-funcionario), cadastros, login do cliente por CPF (Function auth-cpf), abertura e andamento da ordem de serviço, área do cliente e relatórios.\n\nAntes de rodar, preencha as variáveis da collection:\n- baseUrl: URL do API Gateway do ambiente (sem barra no final), impressa no resumo do job deploy do oficina-lambda-auth.\n- adminEmail e adminSenha: usuário ADMIN criado pelo seed (a senha de cada ambiente está no secret SEED_ADMIN_SENHA).\n\nRode na ordem (Run collection). Cada requisição grava em variáveis o que a próxima precisa (tokens, ids). O CPF e a placa são gerados a cada execução, então a collection pode ser rodada várias vezes.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://SEU-API-GATEWAY.execute-api.us-east-1.amazonaws.com" },
+    { "key": "adminEmail", "value": "admin@oficina.com.br" },
+    { "key": "adminSenha", "value": "" },
+    { "key": "tokenFuncionario", "value": "" },
+    { "key": "tokenCliente", "value": "" },
+    { "key": "cpf", "value": "" },
+    { "key": "placa", "value": "" },
+    { "key": "clienteId", "value": "" },
+    { "key": "veiculoId", "value": "" },
+    { "key": "servicoId", "value": "" },
+    { "key": "pecaId", "value": "" },
+    { "key": "ordemId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0. Health",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('API saudável', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Autenticação (serverless)",
+      "item": [
+        {
+          "name": "1.1 Login do funcionário (λ auth-funcionario)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"senha\": \"{{adminSenha}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/funcionario"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('token emitido', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('tokenFuncionario', pm.response.json().access_token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.2 Login do funcionário com senha errada (401)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"senha\": \"senha-errada\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/funcionario"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('credencial recusada', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.3 Rota protegida sem token (401 no authorizer)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/clientes/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('barrado no API Gateway', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.4 Login do cliente com CPF inválido (400)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"cpf\": \"12345678900\"\n}" },
+            "url": "{{baseUrl}}/auth/cliente"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('CPF inválido', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Cadastros (token do funcionário)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{tokenFuncionario}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "2.1 Criar cliente",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// gera um CPF válido a cada execução (documento é único no banco)",
+                  "const n = Array.from({ length: 9 }, () => Math.floor(Math.random() * 10));",
+                  "const dv = (base) => { const s = base.reduce((acc, d, i) => acc + d * (base.length + 1 - i), 0); const r = (s * 10) % 11; return r === 10 ? 0 : r; };",
+                  "n.push(dv(n)); n.push(dv(n));",
+                  "pm.collectionVariables.set('cpf', n.join(''));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('cliente criado', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('clienteId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nome\": \"Cliente Demonstração\",\n  \"documento\": \"{{cpf}}\",\n  \"email\": \"cliente.demo@example.com\",\n  \"telefone\": \"11999990000\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/clientes/"
+          }
+        },
+        {
+          "name": "2.2 Criar veículo",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// placa Mercosul aleatória (placa é única no banco)",
+                  "const L = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'; const r = (s) => s[Math.floor(Math.random() * s.length)]; const d = () => Math.floor(Math.random() * 10);",
+                  "pm.collectionVariables.set('placa', r(L) + r(L) + r(L) + d() + r(L) + d() + d());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('veículo criado', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('veiculoId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cliente_id\": {{clienteId}},\n  \"placa\": \"{{placa}}\",\n  \"marca\": \"Fiat\",\n  \"modelo\": \"Argo\",\n  \"ano\": 2022\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/veiculos/"
+          }
+        },
+        {
+          "name": "2.3 Criar serviço",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('serviço criado', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('servicoId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nome\": \"Troca de óleo\",\n  \"descricao\": \"Troca de óleo e filtro\",\n  \"preco\": \"120.00\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/servicos/"
+          }
+        },
+        {
+          "name": "2.4 Criar peça",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('peça criada', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('pecaId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nome\": \"Filtro de óleo\",\n  \"descricao\": \"Filtro de óleo original\",\n  \"preco\": \"45.90\",\n  \"quantidade_inicial\": 10\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/pecas/"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Login do cliente (λ auth-cpf)",
+      "item": [
+        {
+          "name": "3.1 Login do cliente pelo CPF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('token emitido', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('tokenCliente', pm.response.json().access_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"cpf\": \"{{cpf}}\"\n}" },
+            "url": "{{baseUrl}}/auth/cliente"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Ordem de serviço (token do funcionário)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{tokenFuncionario}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "4.1 Abrir OS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('OS aberta', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('ordemId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cliente_id\": {{clienteId}},\n  \"veiculo_id\": {{veiculoId}},\n  \"itens_servico\": [{ \"servico_id\": {{servicoId}} }],\n  \"itens_peca\": [{ \"peca_id\": {{pecaId}}, \"quantidade\": 1 }]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/ordens-servico/"
+          }
+        },
+        {
+          "name": "4.2 Iniciar diagnóstico",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('em diagnóstico', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/diagnostico"
+          }
+        },
+        {
+          "name": "4.3 Gerar orçamento (publica no SNS)",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('aguardando aprovação', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/orcamento/gerar"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Área do cliente (token do cliente)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{tokenCliente}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "5.1 Minhas ordens de serviço",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('lista as OS do cliente', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/minhas"
+          }
+        },
+        {
+          "name": "5.2 Aprovar orçamento",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('em execução', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/orcamento/aprovar"
+          }
+        },
+        {
+          "name": "5.3 Token de cliente em rota de funcionário (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('token de cliente não vale em rota de funcionário', () => pm.response.to.have.status(401));"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/clientes/"
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Conclusão e relatórios (token do funcionário)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{tokenFuncionario}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "6.1 Finalizar execução",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('finalizada', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/execucao/finalizar"
+          }
+        },
+        {
+          "name": "6.2 Registrar entrega",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('entregue', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/entrega"
+          }
+        },
+        {
+          "name": "6.3 Linha do tempo da OS (token do cliente)",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('status com histórico', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{tokenCliente}}", "type": "string" }]
+            },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/{{ordemId}}/status"
+          }
+        },
+        {
+          "name": "6.4 Relatório: tempo médio por status",
+          "event": [
+            {
+              "listen": "test",
+              "script": { "exec": ["pm.test('relatório gerado', () => pm.response.to.have.status(200));"] }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/ordens-servico/relatorios/tempo-medio-por-status"
+          }
+        }
+      ]
+    }
+  ]
+}

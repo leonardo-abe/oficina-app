@@ -4,11 +4,14 @@ name: CI/CD
 #   PR para develop/main -> lint + testes (CI)
 #   push em develop      -> CI + build da imagem + deploy automático em HOMOLOGAÇÃO
 #   push em main         -> CI + build da imagem + deploy automático em PRODUÇÃO
+#   manual (Run workflow) -> refaz build e deploy da branch escolhida (ex.: depois de
+#                            recriar cluster/banco numa nova sessão do AWS Academy)
 on:
   push:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
@@ -81,7 +84,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: [lint, test]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       packages: write
@@ -119,7 +122,10 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name == 'push' && vars.DEPLOY_HABILITADO == 'true'
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && vars.DEPLOY_HABILITADO == 'true'
+      && (github.ref_name == 'main' || github.ref_name == 'develop')
     environment:
       name: ${{ github.ref_name == 'main' && 'production' || 'homolog' }}
       url: ${{ steps.publicar.outputs.url }}
@@ -224,7 +230,8 @@ jobs:
       - name: Atualizar Deployment, Service e HPA da API
         run: |
           cd "k8s/overlays/${AMBIENTE}"
-          kustomize edit set image "oficina-api=${IMAGE}:${GITHUB_SHA}"
+          # o nome a substituir é o que a base já produz (ghcr.io/...), não "oficina-api"
+          kustomize edit set image "${IMAGE}=${IMAGE}:${GITHUB_SHA}"
           kubectl apply -k .
           kubectl rollout status deployment/oficina-api -n "$NAMESPACE" --timeout=300s
 

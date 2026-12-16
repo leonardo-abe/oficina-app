@@ -20,8 +20,9 @@ labels:
       app.kubernetes.io/part-of: oficina
     includeSelectors: false
 
-# a tag real (SHA do commit) é definida pelo CI/CD com "kustomize edit set image" no
-# overlay do ambiente - "local" é só o placeholder do template.
+# A tag do commit é definida pelo CI/CD no overlay do ambiente com
+# "kustomize edit set image ghcr.io/leonardo-abe/oficina-app=...:<sha>" (o nome a
+# substituir é o que esta base produz). "local" é a tag da imagem construída localmente.
 images:
   - name: oficina-api
     newName: ghcr.io/leonardo-abe/oficina-app
