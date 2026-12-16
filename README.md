@@ -210,7 +210,7 @@ sequenceDiagram
     API->>DB: valida cliente e veículo, busca serviços e peças
     API->>DB: baixa de estoque (UPDATE atômico condicional)
     API->>DB: grava OS + histórico (RECEBIDA) na mesma transação
-    API-->>DD: métrica oficina.os.criadas
+    API-->>DD: métrica oficina.os.abertas
     API-->>F: 201 OS com orçamento calculado
 
     F->>GW: POST /{id}/diagnostico e /{id}/orcamento/gerar (MECANICO)
@@ -385,7 +385,7 @@ alternativas descartadas estão em [docs/banco-de-dados.md](docs/banco-de-dados.
 | Healthcheck e uptime | `/health` (que verifica o banco) nas probes do Kubernetes e num Synthetic test do Datadog |
 | Alertas de falha no processamento de OS | Monitor sobre a métrica `oficina.os.falhas` |
 | Logs estruturados com correlação | Uma linha JSON por evento com `request_id` (o `requestId` do API Gateway, propagado em `X-Request-ID`) e `dd.trace_id`/`dd.span_id`, que ligam o log ao trace |
-| Volume diário de OS | Dashboard sobre `oficina.os.criadas` |
+| Volume diário de OS | Dashboard sobre `oficina.os.abertas` |
 | Tempo médio por status (diagnóstico, execução, finalização) | Dashboard sobre `oficina.os.tempo_no_status` (por status). A mesma informação sai do banco em `GET /ordens-servico/relatorios/tempo-medio-por-status` |
 | Erros e falhas nas integrações | Dashboard e monitor sobre `oficina.integracao.falhas` |
 

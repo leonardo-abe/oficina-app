@@ -31,7 +31,7 @@ flowchart TB
             Authz["λ authorizer\nvalida o JWT"]
             SNS["SNS\noficina-notificacoes"]
             Notif["λ notificacao"]
-            SES["SES\ne-mail"]
+            SES["SNS e-mail / SES"]
         end
 
         subgraph VPC["VPC"]
@@ -91,7 +91,7 @@ flowchart TB
 | λ authorizer | `oficina-lambda-auth` | Valida assinatura e expiração do JWT antes de encaminhar ao cluster |
 | λ auth-cpf | `oficina-lambda-auth` | Login do cliente pelo CPF; emite o JWT `CLIENTE` |
 | λ auth-funcionario | `oficina-lambda-auth` | Login do funcionário por e-mail e senha; emite o JWT com o perfil |
-| SNS e λ notificacao | `oficina-lambda-auth` | Recebe os eventos de status da API e envia o e-mail ao cliente pelo SES |
+| SNS e λ notificacao | `oficina-lambda-auth` | Recebe os eventos de status da API e envia o e-mail ao cliente: pelo SES ou, no AWS Academy (sem SES), pelo tópico SNS `oficina-emails-<ambiente>` |
 | Cluster EKS | `oficina-infra-k8s` | 2 a 4 nós `t3.medium`, metrics-server e Datadog Agent |
 | oficina-api e Job de migration | `oficina-app` | API de negócio e evolução do schema, um namespace por ambiente |
 | RDS PostgreSQL | `oficina-infra-db` | Um banco por ambiente, sem endereço público, TLS obrigatório |
@@ -192,7 +192,7 @@ sequenceDiagram
         API-->>DD: oficina.os.falhas
         API-->>F: 4xx (transação desfeita)
     end
-    API-->>DD: oficina.os.criadas
+    API-->>DD: oficina.os.abertas
     API-->>F: 201 OS com orçamento calculado
 
     F->>GW: POST /{id}/diagnostico e /{id}/orcamento/gerar (MECANICO)
@@ -204,7 +204,7 @@ sequenceDiagram
         API-->>DD: oficina.integracao.falhas (o status continua gravado)
     end
     SNS->>LN: entrega o evento
-    LN-->>C: e-mail com o orçamento (SES)
+    LN-->>C: e-mail com o orçamento (SNS e-mail ou SES)
 
     C->>GW: POST /{id}/orcamento/aprovar (token CLIENTE)
     GW->>API: encaminha

@@ -3,7 +3,7 @@ import logging
 from app.domain.ordem_servico.value_objects import StatusOS
 from app.infrastructure.observabilidade.datadog_metricas_ordem_servico import (
     METRICA_INTEGRACAO_FALHAS,
-    METRICA_OS_CRIADAS,
+    METRICA_OS_ABERTAS,
     METRICA_OS_FALHAS,
     METRICA_OS_TEMPO_NO_STATUS,
     METRICA_OS_TRANSICOES,
@@ -30,7 +30,7 @@ def test_datadog_registra_criacao():
 
     DatadogMetricasOrdemServico(cliente=statsd).registrar_criacao()
 
-    assert statsd.chamadas == [("increment", METRICA_OS_CRIADAS, None, None)]
+    assert statsd.chamadas == [("distribution", METRICA_OS_ABERTAS, 1, None)]
 
 
 def test_datadog_registra_transicao_com_contagem_e_tempo_no_status_anterior():
@@ -84,7 +84,7 @@ def test_log_metricas_registra_cada_metrica_em_log(caplog):
         metricas.registrar_falha_processamento("GET /x", "regra_negocio")
 
     assert [registro.metrica for registro in caplog.records] == [
-        "oficina.os.criadas",
+        "oficina.os.abertas",
         "oficina.os.transicoes",
         "oficina.integracao.falhas",
         "oficina.os.falhas",

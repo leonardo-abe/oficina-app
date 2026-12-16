@@ -18,7 +18,7 @@ sugere Datadog ou New Relic.
     traces;
   - **APM** na API com `ddtrace-run`, que instrumenta FastAPI, SQLAlchemy e o cliente da
     AWS;
-  - **métricas de negócio** enviadas pela API via DogStatsD (`oficina.os.criadas`,
+  - **métricas de negócio** enviadas pela API via DogStatsD (`oficina.os.abertas`,
     `oficina.os.transicoes`, `oficina.os.tempo_no_status`, `oficina.os.falhas`,
     `oficina.integracao.falhas`);
   - **extensão do Datadog para Lambda** nas Functions, com traces, logs e a métrica
