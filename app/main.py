@@ -41,6 +41,7 @@ class HealthCheckSchema(BaseModel):
     status: str
     app_name: str
     environment: str
+    versao: str
     database: str
     verificado_em: datetime
 
@@ -64,6 +65,7 @@ async def health(
         status="ok" if database_status == "ok" else "degradado",
         app_name=settings.app_name,
         environment=settings.environment,
+        versao=settings.dd_version,
         database=database_status,
         verificado_em=datetime.now(UTC),
     )

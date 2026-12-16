@@ -11,6 +11,7 @@ async def test_health_com_banco_disponivel_retorna_ok(client):
     assert corpo["database"] == "ok"
     assert corpo["app_name"]
     assert corpo["environment"]
+    assert corpo["versao"]
     assert corpo["verificado_em"]
 
 
