@@ -13,7 +13,9 @@ mudava o status. Se o envio falhasse, a mudança de status era desfeita.
 
 - A API publica um evento (`ORCAMENTO_GERADO` ou `STATUS_ALTERADO`) num **tópico SNS** e
   não espera o envio.
-- A Function `notificacao`, assinante do tópico, monta e envia o e-mail pelo SES.
+- A Function `notificacao`, assinante do tópico, monta o e-mail e o entrega pelo SES ou,
+  em contas sem SES, publicando o texto já formatado no tópico SNS `oficina-emails-<ambiente>`,
+  assinado por e-mail.
 - A publicação no SNS é feita dentro da mesma requisição que muda o status, e **uma falha
   na publicação é capturada** (`notificar_sem_reverter`). A transação segue para o commit,
   e a falha vira log de erro e a métrica `oficina.integracao.falhas`, que tem alerta no
@@ -35,8 +37,11 @@ mudava o status. Se o envio falhasse, a mudança de status era desfeita.
   isso é aceitável. Um padrão outbox (gravar o evento numa tabela na mesma transação e
   publicar depois) resolveria os dois casos, ao custo de uma tabela e de um processo a
   mais.
-- No sandbox do SES, só endereços verificados recebem e-mail. Sem verificação, a Function
-  registra o envio no log, que aparece no Datadog.
+- O AWS Academy bloqueia o SES. Por isso, no lab, o e-mail sai pelo tópico SNS de e-mail:
+  ele chega à caixa que confirmou a assinatura (a configurada em `EMAIL_NOTIFICACAO`), não
+  ao endereço de cada cliente. Numa conta com SES, basta definir `EMAIL_REMETENTE` para o
+  envio ir direto ao cliente, sem mudar código. Sem nenhum dos dois, a Function registra a
+  notificação no log, que aparece no Datadog.
 
 ## Alternativas descartadas
 
