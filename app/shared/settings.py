@@ -26,6 +26,9 @@ class Settings(BaseSettings):
 
     app_name: str
     environment: str
+    # versão em execução: o pipeline grava o commit curto em DD_VERSION (a mesma tag
+    # de versão que o Datadog usa nos traces); fora do cluster fica "local".
+    dd_version: str = "local"
     database_url: str
 
     jwt_secret_key: str
